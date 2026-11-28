@@ -1,0 +1,17 @@
+{
+  "name": "Swing Setup-Maschine",
+  "short_name": "Swing Setups",
+  "description": "Persönliche Swing-Trading Setup-Maschine mit Auto-Fibonacci, Fokuszonen, Sektoren-Heatmap und US-Makro-Fahrplan.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f6f7f9",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

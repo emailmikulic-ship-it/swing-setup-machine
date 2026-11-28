@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Swing Setup-Maschine · Persönliches Trading-Cockpit</title>
+  <meta name="description" content="Automatische Swing-Trading Setup-Maschine mit Setup-Score, Trade-Rahmen, interaktiven Auto-Fibonacci-Charts, Sektor-Heatmap und US-Makro-Fahrplan." />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Swing Setups" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        <img src="icon.svg" alt="" class="brand-logo" />
+        <div>
+          <h1 class="brand-title">Swing Setup-Maschine</h1>
+          <div id="header-meta" class="brand-meta">Lade Daten…</div>
+        </div>
+      </div>
+
+      <nav class="desktop-nav" aria-label="Hauptnavigation">
+        <button type="button" class="nav-btn active" data-tab="setups">🔥 Setups</button>
+        <button type="button" class="nav-btn" data-tab="chart">📈 Chart</button>
+        <button type="button" class="nav-btn" data-tab="sectors">🧭 Sektoren</button>
+        <button type="button" class="nav-btn" data-tab="macro">🌍 Makro</button>
+      </nav>
+
+      <div class="header-actions">
+        <button type="button" id="btn-reload-data" class="btn-ghost" title="Neueste Scan-Daten abrufen">↻ Neu laden</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- TAB 1: SETUPS (Startseite) -->
+    <section id="tab-setups" class="tab-panel active">
+      <div id="home-briefing" class="briefing-wrap"></div>
+
+      <details class="guide-box">
+        <summary>📖 Kurzanleitung: So nutzt du die Setup-Maschine</summary>
+        <div class="guide-body">
+          <b>Dein 2-Minuten-Ablauf für Swing-Trades:</b>
+          <ul>
+            <li><b>1. Lagebild oben prüfen:</b> Makro-Ampel, nächste Gefahren-Termine (NFP/Fed/CPI) und Sektor-Puls (<i>Risk-On vs. Defensiv</i>) zeigen dir, ob heute Angriff oder Geduld angesagt ist.</li>
+            <li><b>2. Top-Setups filtern:</b> Der <b>Score (0–100)</b> kombiniert Mehrfach-Signale, Trend, Fokuszone/Fibo, Qualität (ROE) und CRV. Mit <b>★</b> pinnst du deine 3–5 Favoriten auf deine Merkliste.</li>
+            <li><b>3. Trade-Rahmen &amp; Chart prüfen:</b> Jede Karte zeigt Orientierungsmarken für <b>Stop, Ziel &amp; CRV</b> plus <b>⚠️ Earnings-Warnungen</b>. <b>1 Tipp auf die Karte</b> öffnet sofort den interaktiven Chart mit Auto-Fibonacci, SMA 200, EMA 50 und offenen Gaps.</li>
+          </ul>
+        </div>
+      </details>
+
+      <div class="controls-bar">
+        <div class="search-row">
+          <input id="setup-search" class="input-field" type="search" placeholder="Aktie, Symbol oder Sektor suchen (z.B. SAP, Toyota, 2318.HK)…" />
+          <select id="index-filter" class="select-field" aria-label="Universum filtern">
+            <option value="all">Alle Märkte</option>
+            <option value="Favorit">Nur Favoriten (89)</option>
+            <option value="S&P 500">S&amp;P 500</option>
+            <option value="DAX 40">DAX 40</option>
+            <option value="CAC 40">CAC 40</option>
+          </select>
+        </div>
+
+        <div id="filter-chips" class="chips-scroll" role="tablist" aria-label="Scanner-Filter">
+          <button type="button" class="chip active" data-filter="all">⭐ Top-Setups</button>
+          <button type="button" class="chip" data-filter="watchlist">★ Merkliste (<span id="wl-count">0</span>)</button>
+          <button type="button" class="chip" data-filter="multi">🔥 Mehrfach</button>
+          <button type="button" class="chip" data-filter="focus">📐 Fokuszone</button>
+          <button type="button" class="chip" data-filter="sma200">🎯 200 SMA</button>
+          <button type="button" class="chip" data-filter="bollinger">💥 Squeeze</button>
+          <button type="button" class="chip" data-filter="trend">📈 Trend</button>
+          <button type="button" class="chip" data-filter="volpop">🚀 Vol-Pop</button>
+        </div>
+      </div>
+
+      <div id="filter-hint" class="results-meta"></div>
+      <div id="setup-grid" class="setup-grid"></div>
+    </section>
+
+    <!-- TAB 2: INTERAKTIVER CHART -->
+    <section id="tab-chart" class="tab-panel">
+      <details class="guide-box">
+        <summary>📖 Chart-Anleitung: Linien, Fokuszonen &amp; Bedienung</summary>
+        <div class="guide-body">
+          <ul>
+            <li><b>Zoomen &amp; Verschieben:</b> Auf iPad &amp; Android einfach mit zwei Fingern zoomen, ziehen oder gedrückt halten für exakte Tageswerte in €.</li>
+            <li><b>Gleitende Durchschnitte:</b> <b>Dunkelblau</b> = SMA 200 (Tag) · <b>Hellblau</b> = EMA 50 (Tag) · <b>Lila gestrichelt</b> = EMA 50 (Woche).</li>
+            <li><b>Trade-Marken &amp; Fibo:</b> <b>Rot</b> = Orientierungs-Stop · <b>Grün</b> = Ziel 1 · <b>Gold (61,8 %)</b> = wichtigste Swing-Pullback-Zone · gestrichelter Rahmen = 60-Tage-Trendkanal.</li>
+          </ul>
+        </div>
+      </details>
+
+      <div class="chart-toolbar">
+        <select id="chart-select" class="select-field" aria-label="Aktie für Chart wählen"></select>
+        <button type="button" id="chart-star-btn" class="btn-outline">☆ Merkliste</button>
+        <a id="chart-tv-link" href="https://www.tradingview.com" target="_blank" rel="noopener noreferrer" class="btn-primary">TradingView ↗</a>
+      </div>
+
+      <div id="chart-layers" class="layer-toggles">
+        <button type="button" class="chip active" data-layer="fibo">Auto-Fibo</button>
+        <button type="button" class="chip active" data-layer="mas">SMA 200 &amp; EMA 50</button>
+        <button type="button" class="chip active" data-layer="trade">Stop &amp; Ziel</button>
+        <button type="button" class="chip active" data-layer="channel">Trendkanal</button>
+        <button type="button" class="chip active" data-layer="gaps">Offene Gaps</button>
+      </div>
+
+      <div id="chart-summary" class="surface"></div>
+
+      <div class="chart-canvas-wrap">
+        <div id="lw-chart"></div>
+        <div class="chart-legend-bar">
+          <span><span class="leg-dot" style="background:#1d4ed8"></span>SMA 200 (Tag)</span>
+          <span><span class="leg-dot" style="background:#0ea5e9"></span>EMA 50 (Tag)</span>
+          <span><span class="leg-dot" style="background:#7c3aed"></span>EMA 50 (Woche)</span>
+          <span><span class="leg-dot" style="background:#d97706"></span>Fibo 61,8 %</span>
+          <span><span class="leg-dot" style="background:#dc2626"></span>Stop</span>
+          <span><span class="leg-dot" style="background:#15803d"></span>Ziel 1</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: SEKTOREN HEATMAP -->
+    <section id="tab-sectors" class="tab-panel">
+      <details class="guide-box">
+        <summary>📖 Sektoren-Anleitung: Sektor-Rotation &amp; Dollar/Gold verstehen</summary>
+        <div class="guide-body">
+          <ul>
+            <li><b>Wohin fließt das Kapital?</b> Sattgrüne Felder in <b>Woche (5T)</b> und <b>Monat (1M)</b> zeigen echte Stärke – Swing-Trades in führenden Sektoren laufen deutlich leichter.</li>
+            <li><b>Risk-On vs. Defensiv:</b> Führen <i>Semiconductors, Tech &amp; Industrie</i>, greift der Markt an. Führen <i>Utilities, Healthcare, Gold &amp; Anleihen</i>, schalten Profis auf Schutz.</li>
+            <li><b>US-Dollar (DXY) &amp; Edelmetalle:</b> Ein fallender Dollar gibt Gold, Silber, Kupfer und internationalen Aktien Rückenwind.</li>
+          </ul>
+        </div>
+      </details>
+
+      <div class="controls-bar">
+        <div id="sector-sort-chips" class="chips-scroll">
+          <button type="button" class="chip active" data-sort="chg_1w">Sortieren: Woche (5T) %</button>
+          <button type="button" class="chip" data-sort="chg_1d">Tag (1T) %</button>
+          <button type="button" class="chip" data-sort="chg_1m">Monat (1M) %</button>
+        </div>
+      </div>
+
+      <div id="sectors-container"></div>
+    </section>
+
+    <!-- TAB 4: MAKRO & TAKTIK -->
+    <section id="tab-macro" class="tab-panel">
+      <details class="guide-box">
+        <summary>📖 Makro-Anleitung: Ampel, Fear &amp; Greed, VIX &amp; Zukauf-Fahrplan</summary>
+        <div class="guide-body">
+          <ul>
+            <li><b>CNN Fear &amp; Greed (0–100):</b> Unter <code>35</code> = Angst (beste Phasen für gestaffelte Zukäufe) · Über <code>70</code> = Gier (nicht blind hinterherlaufen).</li>
+            <li><b>VIX (Angstbarometer):</b> <code>&lt; 15</code> sehr ruhig · <code>15–22</code> normal · <code>&gt; 24</code> Stress/Panik (historisch starke Kaufzonen).</li>
+            <li><b>Synoptischer Fahrplan:</b> Zeigt die nächsten 14 Tage mit der typischen Kurs-Genese rund um <b>NFP, Fed-Zinsentscheid &amp; US-CPI</b>.</li>
+          </ul>
+        </div>
+      </details>
+
+      <div id="macro-container"></div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <span id="footer-info">Automatischer Scan Mo–Fr (08:30 · 15:45 · 19:00 · 22:15 Uhr)</span>
+    <a id="github-actions-link" href="https://github.com/emailmikulic-ship-it/swing-setup-machine/actions" target="_blank" rel="noopener noreferrer">Jetzt manuell auf GitHub scannen ↗</a>
+  </footer>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="bottom-nav" aria-label="Mobile Navigation">
+    <button type="button" class="nav-btn active" data-tab="setups">
+      <span class="nav-ico">🔥</span><span>Setups</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="chart">
+      <span class="nav-ico">📈</span><span>Chart</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="sectors">
+      <span class="nav-ico">🧭</span><span>Sektoren</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="macro">
+      <span class="nav-ico">🌍</span><span>Makro</span>
+    </button>
+  </nav>
+</body>
+</html>
