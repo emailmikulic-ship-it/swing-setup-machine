@@ -1,0 +1,39 @@
+name: Swing Setup Scanner
+
+on:
+  schedule:
+    - cron: '30 7 * * 1-5'
+    - cron: '45 14 * * 1-5'
+    - cron: '0 18 * * 1-5'
+    - cron: '15 21 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Projekt-ZIP einmalig entpacken
+        run: |
+          if [ -f swing-setup-machine.zip ]; then
+            unzip -o swing-setup-machine.zip -x ".github/*"
+            rm -f swing-setup-machine.zip
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      - run: pip install -r requirements.txt
+      - run: python scanner/run_scan.py
+      - run: |
+          git config user.name "Swing Setup Bot"
+          git config user.email "actions@github.com"
+          git add -A
+          if ! git diff --staged --quiet; then
+            git commit -m "Update Swing Setup-Maschine $(date -u +'%Y-%m-%d %H:%M UTC')"
+            git push
+          fi
