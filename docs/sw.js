@@ -1,4 +1,4 @@
-const CACHE_NAME = "swing-setup-v1";
+const CACHE_NAME = "swing-setup-v2";
 const CORE_ASSETS = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest", "./icon.svg"];
 
 self.addEventListener("install", (event) => {

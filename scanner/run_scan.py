@@ -15,6 +15,8 @@ import json
 import logging
 import math
 import os
+import time
+import urllib.parse
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -40,7 +42,7 @@ HTTP_HEADERS = {
     )
 }
 
-# 89 dauerhafte internationale Favoriten
+# 102 dauerhafte internationale Favoriten
 CUSTOM_TICKERS = [
     # Bestehende persönliche Favoriten (59)
     "REGN", "VST", "URW.PA", "APH", "PGR", "PRU", "AEP", "FTNT", "PANW", "CRWD",
@@ -50,6 +52,11 @@ CUSTOM_TICKERS = [
     "VIE.PA", "ENGI.PA", "PRY.MI", "SIE.DE", "BNP.PA", "FGA.PA", "TRN.MI",
     "RWE.DE", "ALV.DE", "ASML.AS", "NDA-FI.HE", "FHZN.SW", "PROT.OL", "ZURN.SW",
     "AENA.MC", "MSBHF", "D05.SI", "005930.KS", "HTHIY", "AYA.TO", "P2G.V",
+    # US Tech & Versicherer / Europa / UK / Norwegen / Japan Ergänzungen (13)
+    "NVDA", "META", "TSLA",
+    "MUV2.DE", "HNR1.DE", "CS.PA",
+    "AV.L", "LGEN.L", "ADM.L", "PRU.L",
+    "GJF.OL", "STB.OL", "8058.T",
     # Japan (10)
     "7203.T", "6758.T", "8035.T", "6861.T", "7974.T",
     "8306.T", "9983.T", "4063.T", "6367.T", "6098.T",
@@ -65,14 +72,14 @@ CUSTOM_TICKERS = [
 
 KNOWN_COMPANY_NAMES = {
     "REGN": "Regeneron Pharmaceuticals", "VST": "Vistra Corp.", "URW.PA": "Unibail-Rodamco-Westfield",
-    "APH": "Amphenol", "PGR": "Progressive Corp.", "PRU": "Prudential Financial",
+    "APH": "Amphenol", "PGR": "Progressive Corp.", "PRU": "Prudential Financial (US)",
     "AEP": "American Electric Power", "FTNT": "Fortinet", "PANW": "Palo Alto Networks",
     "CRWD": "CrowdStrike", "MCK": "McKesson", "ANET": "Arista Networks",
     "TSM": "TSMC", "AVGO": "Broadcom", "AEM": "Agnico Eagle Mines",
     "AXP": "American Express", "AON": "Aon", "AAPL": "Apple", "ETN": "Eaton",
     "BRK-B": "Berkshire Hathaway", "RBC": "RBC Bearings", "COST": "Costco Wholesale",
     "JNJ": "Johnson & Johnson", "UNH": "UnitedHealth Group", "V": "Visa",
-    "PEP": "PepsiCo", "MSFT": "Microsoft", "GOOGL": "Alphabet", "AMZN": "Amazon",
+    "PEP": "PepsiCo", "MSFT": "Microsoft", "GOOGL": "Alphabet (Google)", "AMZN": "Amazon",
     "PG": "Procter & Gamble", "ENB": "Enbridge", "SHEL": "Shell", "UBER": "Uber Technologies",
     "EIN.DE": "Einhell Germany", "DWS.DE": "DWS Group", "GLE.PA": "Société Générale",
     "ACA.PA": "Crédit Agricole", "EL.PA": "EssilorLuxottica", "VIE.PA": "Veolia",
@@ -82,6 +89,10 @@ KNOWN_COMPANY_NAMES = {
     "PROT.OL": "Protector Forsikring", "ZURN.SW": "Zurich Insurance", "AENA.MC": "Aena",
     "MSBHF": "Mitsubishi Corp. (ADR)", "D05.SI": "DBS Group", "005930.KS": "Samsung Electronics",
     "HTHIY": "Hitachi (ADR)", "AYA.TO": "Aya Gold & Silver", "P2G.V": "P2 Gold",
+    "MUV2.DE": "Münchener Rück (Munich Re)", "HNR1.DE": "Hannover Rück", "CS.PA": "AXA",
+    "AV.L": "Aviva", "LGEN.L": "Legal & General", "ADM.L": "Admiral Group",
+    "PRU.L": "Prudential plc (UK)", "GJF.OL": "Gjensidige Forsikring", "STB.OL": "Storebrand",
+    "8058.T": "Mitsubishi Corp. (Tokio)",
     "7203.T": "Toyota Motor", "6758.T": "Sony Group", "8035.T": "Tokyo Electron",
     "6861.T": "Keyence", "7974.T": "Nintendo", "8306.T": "Mitsubishi UFJ Financial",
     "9983.T": "Fast Retailing (Uniqlo)", "4063.T": "Shin-Etsu Chemical",
@@ -101,9 +112,38 @@ KNOWN_COMPANY_NAMES = {
     "SAN.PA": "Sanofi", "AIR.PA": "Airbus", "DG.PA": "Vinci",
 }
 
+SEARCH_ALIASES: dict[str, list[str]] = {
+    "GOOGL": ["Google", "Alphabet", "GOOG"],
+    "PROT.OL": ["Protektor", "Protector", "Protector Forsikring"],
+    "MUV2.DE": ["Munich Re", "Münchener Rück", "Muenchner Rueck"],
+    "HNR1.DE": ["Hannover Re", "Hannover Rück", "Hannover Rueck"],
+    "ALV.DE": ["Allianz"],
+    "CS.PA": ["AXA"],
+    "AV.L": ["Aviva"],
+    "LGEN.L": ["Legal & General", "L&G", "Legal and General"],
+    "ADM.L": ["Admiral", "Admiral Group"],
+    "PRU.L": ["Prudential UK", "Prudential London", "Prudential plc"],
+    "PRU": ["Prudential US", "Prudential Financial"],
+    "PGR": ["Progressive"],
+    "GJF.OL": ["Gjensidige", "Gjensidige Forsikring"],
+    "STB.OL": ["Storebrand"],
+    "8058.T": ["Mitsubishi", "Mitsubishi Corp", "Mitsubishi Tokio"],
+    "MSBHF": ["Mitsubishi ADR", "Mitsubishi Corp ADR"],
+    "META": ["Facebook", "Meta"],
+    "BRK-B": ["Berkshire", "Buffett"],
+    "ZURN.SW": ["Zürich", "Zurich"],
+    "FHZN.SW": ["Flughafen Zürich", "Zurich Airport"],
+    "EIN.DE": ["Einhell"],
+    "005930.KS": ["Samsung"],
+    "0700.HK": ["Tencent"],
+    "9988.HK": ["Alibaba"],
+    "1211.HK": ["BYD"],
+    "1810.HK": ["Xiaomi"],
+}
+
 FALLBACK_SP500 = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "BRK-B", "UNH", "JNJ", "PG"]
-FALLBACK_DAX = ["SIE.DE", "ALV.DE", "SAP.DE", "RWE.DE", "DTE.DE", "MBG.DE", "BMW.DE", "BAS.DE", "VOW3.DE", "DTG.DE"]
-FALLBACK_CAC = ["OR.PA", "MC.PA", "TTE.PA", "SAN.PA", "AIR.PA", "EL.PA", "VIE.PA", "DG.PA", "GLE.PA", "BNP.PA"]
+FALLBACK_DAX = ["SIE.DE", "ALV.DE", "MUV2.DE", "HNR1.DE", "SAP.DE", "RWE.DE", "DTE.DE", "MBG.DE", "BMW.DE", "BAS.DE", "VOW3.DE", "DTG.DE"]
+FALLBACK_CAC = ["OR.PA", "MC.PA", "TTE.PA", "SAN.PA", "AIR.PA", "CS.PA", "EL.PA", "VIE.PA", "DG.PA", "GLE.PA", "BNP.PA"]
 
 SECTOR_GROUPS = [
     (
@@ -183,19 +223,19 @@ def _clean_float(val, digits=2):
         return None
 
 
-def tradingview_url(ticker: str) -> str:
-    t = ticker.upper()
+def tradingview_symbol(ticker: str) -> str:
+    t = ticker.strip().upper()
     special_map = {
-        "^GSPC": "SP%3ASPX",
-        "^NDX": "NASDAQ%3ANDX",
-        "^GDAXI": "XETR%3ADAX",
-        "^N225": "TSE%3ANI225",
-        "^HSI": "HSI%3AHSI",
-        "DX-Y.NYB": "TVC%3ADXY",
-        "BTC-USD": "BITSTAMP%3ABTCUSD",
+        "^GSPC": "SP:SPX",
+        "^NDX": "NASDAQ:NDX",
+        "^GDAXI": "XETR:DAX",
+        "^N225": "TSE:NI225",
+        "^HSI": "HSI:HSI",
+        "DX-Y.NYB": "TVC:DXY",
+        "BTC-USD": "BITSTAMP:BTCUSD",
     }
     if t in special_map:
-        return f"https://www.tradingview.com/chart/?symbol={special_map[t]}"
+        return special_map[t]
     exchange_map = {
         ".DE": "XETR", ".PA": "EURONEXT", ".AS": "EURONEXT", ".BR": "EURONEXT",
         ".MI": "MIL", ".MC": "BME", ".SW": "SIX", ".HE": "OMXHEX", ".OL": "OSL",
@@ -207,13 +247,21 @@ def tradingview_url(ticker: str) -> str:
             base = t[: -len(suffix)].replace("-", "_")
             if suffix == ".HK":
                 base = base.lstrip("0") or base
-            return f"https://www.tradingview.com/chart/?symbol={exch}%3A{base}"
-    return f"https://www.tradingview.com/chart/?symbol={t.replace('-', '.')}"
+            return f"{exch}:{base}"
+    return t.replace("-", ".")
+
+
+def tradingview_url(ticker: str) -> str:
+    tv_sym = tradingview_symbol(ticker)
+    return f"https://www.tradingview.com/chart/?symbol={urllib.parse.quote(tv_sym, safe='')}"
 
 
 def infer_currency(ticker: str, explicit_currency: str | None = None) -> str:
     if explicit_currency:
-        cur = str(explicit_currency).upper()
+        raw = str(explicit_currency).strip()
+        if raw in ("GBp", "GBX", "GBx") or raw.upper() == "GBX":
+            return "GBp"
+        cur = raw.upper()
         if cur in ("EUR", "USD", "CHF", "NOK", "CAD", "SGD", "KRW", "GBP", "JPY", "HKD"):
             return cur
     t = ticker.upper()
@@ -230,12 +278,19 @@ def infer_currency(ticker: str, explicit_currency: str | None = None) -> str:
     if t.endswith(".KS") or t.endswith(".KQ"):
         return "KRW"
     if t.endswith(".L"):
-        return "GBP"
+        # London Stock Exchange Aktien (z.B. AV.L, LGEN.L, ADM.L, PRU.L) notieren bei Yahoo in Pence (GBp)
+        return "GBp"
     if t.endswith(".T"):
         return "JPY"
     if t.endswith(".HK"):
         return "HKD"
     return "USD"
+
+
+def get_eur_rate(currency: str, fx_rates: dict[str, float]) -> float:
+    if currency in ("GBp", "GBX", "GBx"):
+        return fx_rates.get("GBp", fx_rates.get("GBP", 1.18) / 100.0)
+    return fx_rates.get(currency, fx_rates.get("USD", 0.92))
 
 
 def extract_ticker_df(data: pd.DataFrame | None, ticker: str) -> pd.DataFrame | None:
@@ -416,7 +471,7 @@ def fetch_universe() -> tuple[list[str], dict[str, list[str]], dict[str, str], d
 def fetch_fx_rates() -> dict[str, float]:
     defaults = {
         "EUR": 1.0, "USD": 0.92, "CHF": 1.06, "NOK": 0.085, "CAD": 0.67,
-        "SGD": 0.69, "KRW": 0.00067, "GBP": 1.18, "JPY": 0.0061, "HKD": 0.118,
+        "SGD": 0.69, "KRW": 0.00067, "GBP": 1.18, "GBp": 0.0118, "JPY": 0.0061, "HKD": 0.118,
     }
     pairs = {
         "USD": "EURUSD=X", "CHF": "EURCHF=X", "NOK": "EURNOK=X",
@@ -434,6 +489,7 @@ def fetch_fx_rates() -> dict[str, float]:
                     rates[cur] = 1.0 / val
     except Exception:
         pass
+    rates["GBp"] = rates["GBP"] / 100.0
     return rates
 
 
@@ -598,8 +654,338 @@ def analyze_swing_zones(df_d: pd.DataFrame, df_w: pd.DataFrame | None, lookback:
     }
 
 
+# ------------------------------------------------------------------------------
+# Bullische Chartformationen (Doppelboden W, Bullenflagge, Inverse SKS)
+# ------------------------------------------------------------------------------
+def _dedup_line_points(points: list[dict]) -> list[dict]:
+    """Sortiert Linienpunkte chronologisch und entfernt doppelte Daten (für Lightweight Charts)."""
+    by_t: dict[str, float] = {}
+    for pt in points:
+        t = pt.get("t")
+        v = pt.get("v")
+        if t and v is not None and not (isinstance(v, float) and (math.isnan(v) or math.isinf(v))):
+            by_t[t] = float(v)
+    return [{"t": t, "v": by_t[t]} for t in sorted(by_t.keys())]
+
+
+def _find_pivots(arr: np.ndarray, order: int = 3, mode: str = "low") -> list[int]:
+    n = len(arr)
+    pivots: list[int] = []
+    for i in range(order, n - order):
+        win = arr[i - order : i + order + 1]
+        if mode == "low":
+            if int(np.argmin(win)) == order:
+                pivots.append(i)
+        else:
+            if int(np.argmax(win)) == order:
+                pivots.append(i)
+    return pivots
+
+
+def detect_double_bottom(df_d: pd.DataFrame) -> dict | None:
+    if df_d is None or len(df_d) < 45:
+        return None
+    win = df_d.iloc[-min(110, len(df_d)) :]
+    n = len(win)
+    highs = win["High"].to_numpy(dtype=float)
+    lows = win["Low"].to_numpy(dtype=float)
+    closes = win["Close"].to_numpy(dtype=float)
+    dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in win.index]
+    last_close = float(closes[-1])
+
+    piv_lows = _find_pivots(lows, order=3, mode="low")
+    if len(piv_lows) < 2:
+        return None
+
+    best = None
+    best_rank = (-1, -1.0)
+    for idx_a in range(len(piv_lows)):
+        i1 = piv_lows[idx_a]
+        for idx_b in range(idx_a + 1, len(piv_lows)):
+            i2 = piv_lows[idx_b]
+            span_bars = i2 - i1
+            if span_bars < 10 or span_bars > 58:
+                continue
+            if (n - 1 - i2) > 28:
+                continue
+            low1, low2 = float(lows[i1]), float(lows[i2])
+            min_low = min(low1, low2)
+            if min_low <= 0:
+                continue
+            sym_diff = abs(low2 - low1) / min_low
+            if sym_diff > 0.045:
+                continue
+
+            # Vorheriger Rückgang in Boden 1
+            pre_start = max(0, i1 - 25)
+            pre_rel = int(np.argmax(highs[pre_start : i1 + 1]))
+            pre_i = pre_start + pre_rel
+            pre_high = float(highs[pre_i])
+            if pre_high < low1 * 1.06:
+                continue
+
+            # Zwischenhoch (Nackenlinie) zwischen i1 und i2
+            if i2 - i1 < 3:
+                continue
+            im = i1 + 1 + int(np.argmax(highs[i1 + 1 : i2]))
+            peak = float(highs[im])
+            if peak <= max(low1, low2) or (peak - min_low) / min_low < 0.06:
+                continue
+
+            # Kein deutlicher Bruch unter den Doppelboden nach i2
+            if float(closes[i2:].min()) < min_low * 0.98:
+                continue
+            if i2 - i1 > 6 and float(lows[i1 + 3 : i2 - 2].min()) < min_low * 0.985:
+                continue
+
+            # Aktueller Kurs steigt Richtung Nackenlinie oder bricht gerade aus
+            if last_close < min_low + 0.55 * (peak - min_low):
+                continue
+            if last_close > peak * 1.08:
+                continue
+
+            confirmed = bool(last_close >= peak * 0.995)
+            rank = (1 if confirmed else 0, i2 - sym_diff * 100.0)
+            if rank > best_rank:
+                best_rank = rank
+                contour_pts = [
+                    {"t": dates[pre_i], "v": pre_high},
+                    {"t": dates[i1], "v": low1},
+                    {"t": dates[im], "v": peak},
+                    {"t": dates[i2], "v": low2},
+                    {"t": dates[-1], "v": last_close},
+                ]
+                best = {
+                    "code": "double_bottom",
+                    "label": "Doppelboden (W)",
+                    "confirmed": confirmed,
+                    "status": "Ausbruch" if confirmed else "Nah an Nackenlinie",
+                    "neckline_price": peak,
+                    "neckline": _dedup_line_points([
+                        {"t": dates[i1], "v": peak},
+                        {"t": dates[-1], "v": peak},
+                    ]),
+                    "contour": _dedup_line_points(contour_pts),
+                    "target": peak + (peak - min_low),
+                }
+    return best
+
+
+def detect_bull_flag(df_d: pd.DataFrame) -> dict | None:
+    if df_d is None or len(df_d) < 35:
+        return None
+    win = df_d.iloc[-min(55, len(df_d)) :]
+    n = len(win)
+    highs = win["High"].to_numpy(dtype=float)
+    lows = win["Low"].to_numpy(dtype=float)
+    closes = win["Close"].to_numpy(dtype=float)
+    dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in win.index]
+    last_close = float(closes[-1])
+
+    best = None
+    best_score = -1.0
+    for flag_len in range(6, 21):
+        f_start = n - flag_len
+        if f_start < 10:
+            continue
+        # Fahnenmast-Hoch rund um f_start
+        peak_lo = max(5, f_start - 2)
+        peak_hi = min(n - 5, f_start + 2)
+        if peak_hi <= peak_lo:
+            continue
+        pole_high_i = peak_lo + int(np.argmax(highs[peak_lo : peak_hi + 1]))
+        pole_win_start = max(0, pole_high_i - 22)
+        if pole_high_i - pole_win_start < 5:
+            continue
+        pole_low_i = pole_win_start + int(np.argmin(lows[pole_win_start:pole_high_i]))
+        if pole_high_i - pole_low_i < 4:
+            continue
+
+        pole_low = float(lows[pole_low_i])
+        pole_high = float(highs[pole_high_i])
+        if pole_low <= 0:
+            continue
+        pole_gain = (pole_high - pole_low) / pole_low
+        if pole_gain < 0.09:
+            continue
+
+        fl_start = pole_high_i
+        fl_end = n - 1
+        fl_len = fl_end - fl_start + 1
+        if fl_len < 6 or fl_len > 22:
+            continue
+
+        # Flaggen-Kanal auf Bars ohne evtl. frischen Ausbruchstag schätzen
+        fit_len = fl_len - 1 if fl_len >= 7 else fl_len
+        fx = np.arange(fit_len, dtype=float)
+        fh = highs[fl_start : fl_start + fit_len]
+        fl = lows[fl_start : fl_start + fit_len]
+        fc = closes[fl_start : fl_start + fit_len]
+        slope, intercept = np.polyfit(fx, fc, 1)
+        norm_slope = slope / pole_high
+        if not (-0.012 <= norm_slope <= 0.0025):
+            continue
+
+        mid_fit = slope * fx + intercept
+        up_off = float(np.max(fh - mid_fit))
+        lo_off = float(np.min(fl - mid_fit))
+        up_0 = float(intercept + up_off)
+        up_end = float(slope * (fl_len - 1) + intercept + up_off)
+        lo_0 = float(intercept + lo_off)
+        lo_end = float(slope * (fl_len - 1) + intercept + lo_off)
+
+        flag_min = float(lows[fl_start:].min())
+        retrace = (pole_high - flag_min) / max(1e-9, pole_high - pole_low)
+        if retrace > 0.50 or (pole_high - flag_min) / pole_high < 0.018:
+            continue
+
+        chan_width = (up_end - lo_end) / pole_high
+        if chan_width <= 0.005 or chan_width > 0.11:
+            continue
+
+        # Schlusskurs muss innerhalb oberer Hälfte der Flagge oder im Ausbruch liegen
+        if last_close < lo_end * 0.995 or last_close > pole_high * 1.06:
+            continue
+        if last_close < lo_end + 0.45 * max(0.01, up_end - lo_end):
+            continue
+
+        confirmed = bool(last_close >= up_end * 0.998)
+        cand_score = (2.0 if confirmed else 0.0) + pole_gain * 5.0 - chan_width * 10.0 - abs(norm_slope + 0.003) * 50.0
+        if cand_score > best_score:
+            best_score = cand_score
+            best = {
+                "code": "bull_flag",
+                "label": "Bullenflagge",
+                "confirmed": confirmed,
+                "status": "Ausbruch" if confirmed else "Flagge aktiv",
+                "neckline_price": up_end,
+                "neckline": _dedup_line_points([
+                    {"t": dates[fl_start], "v": up_0},
+                    {"t": dates[fl_end], "v": up_end},
+                ]),
+                "lower_line": _dedup_line_points([
+                    {"t": dates[fl_start], "v": lo_0},
+                    {"t": dates[fl_end], "v": lo_end},
+                ]),
+                "contour": _dedup_line_points([
+                    {"t": dates[pole_low_i], "v": pole_low},
+                    {"t": dates[pole_high_i], "v": pole_high},
+                ]),
+                "target": up_end + (pole_high - pole_low),
+            }
+    return best
+
+
+def detect_inverse_hs(df_d: pd.DataFrame) -> dict | None:
+    if df_d is None or len(df_d) < 55:
+        return None
+    win = df_d.iloc[-min(130, len(df_d)) :]
+    n = len(win)
+    highs = win["High"].to_numpy(dtype=float)
+    lows = win["Low"].to_numpy(dtype=float)
+    closes = win["Close"].to_numpy(dtype=float)
+    dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in win.index]
+    last_close = float(closes[-1])
+
+    piv_lows = _find_pivots(lows, order=3, mode="low")
+    if len(piv_lows) < 3:
+        return None
+
+    best = None
+    best_rank = (-1, -1.0)
+    for a in range(len(piv_lows)):
+        ls_i = piv_lows[a]
+        for b in range(a + 1, len(piv_lows)):
+            h_i = piv_lows[b]
+            if not (6 <= h_i - ls_i <= 45):
+                continue
+            for c in range(b + 1, len(piv_lows)):
+                rs_i = piv_lows[c]
+                if not (6 <= rs_i - h_i <= 45):
+                    continue
+                if (rs_i - ls_i) > 95 or (n - 1 - rs_i) > 26:
+                    continue
+
+                ls_low, h_low, rs_low = float(lows[ls_i]), float(lows[h_i]), float(lows[rs_i])
+                if h_low <= 0 or min(ls_low, rs_low) <= 0:
+                    continue
+                # Kopf muss deutlich tiefer sein als beide Schultern
+                if not (h_low < ls_low * 0.965 and h_low < rs_low * 0.965):
+                    continue
+                sh_diff = abs(ls_low - rs_low) / min(ls_low, rs_low)
+                if sh_diff > 0.08:
+                    continue
+
+                # Nackenlinien-Hochs zwischen linker Schulter/Kopf und Kopf/rechter Schulter
+                p1_i = ls_i + 1 + int(np.argmax(highs[ls_i + 1 : h_i]))
+                p2_i = h_i + 1 + int(np.argmax(highs[h_i + 1 : rs_i]))
+                p1, p2 = float(highs[p1_i]), float(highs[p2_i])
+                if min(p1, p2) <= max(ls_low, rs_low):
+                    continue
+                if abs(p2 - p1) / min(p1, p2) > 0.07:
+                    continue
+
+                avg_neck = 0.5 * (p1 + p2)
+                if (avg_neck - h_low) / h_low < 0.08:
+                    continue
+
+                slope = (p2 - p1) / max(1, p2_i - p1_i)
+                neck_now = p2 + slope * ((n - 1) - p2_i)
+                if neck_now <= rs_low * 1.02:
+                    continue
+
+                # Kein Bruch unter die rechte Schulter
+                if float(closes[rs_i:].min()) < rs_low * 0.98:
+                    continue
+
+                if last_close < rs_low + 0.40 * (neck_now - rs_low):
+                    continue
+                if last_close > neck_now * 1.07:
+                    continue
+
+                confirmed = bool(last_close >= neck_now * 0.995)
+                rank = (1 if confirmed else 0, rs_i - sh_diff * 100.0)
+                if rank > best_rank:
+                    best_rank = rank
+                    best = {
+                        "code": "inv_hs",
+                        "label": "Inverse SKS",
+                        "confirmed": confirmed,
+                        "status": "Ausbruch" if confirmed else "Nah an Nackenlinie",
+                        "neckline_price": float(neck_now),
+                        "neckline": _dedup_line_points([
+                            {"t": dates[p1_i], "v": p1},
+                            {"t": dates[p2_i], "v": p2},
+                            {"t": dates[-1], "v": float(neck_now)},
+                        ]),
+                        "contour": _dedup_line_points([
+                            {"t": dates[ls_i], "v": ls_low},
+                            {"t": dates[p1_i], "v": p1},
+                            {"t": dates[h_i], "v": h_low},
+                            {"t": dates[p2_i], "v": p2},
+                            {"t": dates[rs_i], "v": rs_low},
+                            {"t": dates[-1], "v": last_close},
+                        ]),
+                        "target": float(neck_now + (avg_neck - h_low)),
+                    }
+    return best
+
+
+def detect_bullish_patterns(df_d: pd.DataFrame) -> list[dict]:
+    """Erkennt ausschließlich bullische Chartformationen (Doppelboden W, Bullenflagge, Inverse SKS)."""
+    found: list[dict] = []
+    for detector in (detect_inverse_hs, detect_double_bottom, detect_bull_flag):
+        try:
+            res = detector(df_d)
+            if res:
+                found.append(res)
+        except Exception:
+            pass
+    return found
+
+
 def fetch_fundamental_and_earnings(ticker: str, fallback_name: str, fallback_sector: str = "") -> dict:
-    """Holt ROE, Gewinnmarge, Währung, Name, Sektor & nächstes Earnings-Datum."""
+    """Holt ROE, Gewinnmarge, Währung (inkl. GBp), Name, Sektor & nächstes Earnings-Datum."""
     rec = {
         "roe": None,
         "profit_margin": None,
@@ -617,8 +1003,9 @@ def fetch_fundamental_and_earnings(ticker: str, fallback_name: str, fallback_sec
         if info.get("profitMargins") is not None:
             rec["profit_margin"] = round(float(info["profitMargins"]) * 100.0, 1)
         if info.get("currency"):
-            rec["currency"] = str(info["currency"]).upper()
-        if info.get("shortName"):
+            raw_cur = str(info["currency"]).strip()
+            rec["currency"] = "GBp" if raw_cur in ("GBp", "GBX", "GBx") or raw_cur.upper() == "GBX" else raw_cur.upper()
+        if info.get("shortName") and ticker not in KNOWN_COMPANY_NAMES:
             rec["name"] = str(info["shortName"])
         if info.get("sector"):
             rec["sector"] = str(info["sector"])
@@ -642,8 +1029,73 @@ def fetch_fundamental_and_earnings(ticker: str, fallback_name: str, fallback_sec
     return rec
 
 
+def _compute_trade_frame(
+    df_d: pd.DataFrame,
+    last_close: float,
+    atr14: float,
+    swing: dict | None,
+    rate: float,
+) -> dict:
+    entry_eur = last_close * rate
+    atr_eur = atr14 * rate
+    recent_low_eur = float(df_d["Low"].iloc[-15:].min()) * rate
+    tech_stop = recent_low_eur * 0.988
+    if swing and swing.get("focus_band"):
+        tech_stop = min(tech_stop, swing["focus_band"][0] * rate * 0.985)
+    min_stop = entry_eur - 2.5 * atr_eur
+    max_stop = entry_eur - 1.2 * atr_eur
+    stop_eur = max(min_stop, min(max_stop, tech_stop))
+    stop_eur = max(0.01, stop_eur)
+    risk_eur = max(0.01, entry_eur - stop_eur)
+
+    target1_eur = entry_eur + 2.5 * atr_eur
+    target2_eur = entry_eur + 4.2 * atr_eur
+    if swing and swing["direction"] == "up":
+        sh_eur = swing["swing_high"] * rate
+        ext127_eur = swing["extensions"]["127,2%"] * rate
+        if sh_eur >= entry_eur + 1.4 * atr_eur:
+            target1_eur = sh_eur
+        if ext127_eur > target1_eur * 1.03:
+            target2_eur = ext127_eur
+
+    crv = round((target1_eur - entry_eur) / risk_eur, 1)
+    risk_pct = round((risk_eur / entry_eur) * 100.0, 1) if entry_eur > 0 else 0.0
+    reward_pct = round(((target1_eur - entry_eur) / entry_eur) * 100.0, 1) if entry_eur > 0 else 0.0
+    return {
+        "entry_eur": entry_eur,
+        "stop_eur": stop_eur,
+        "target1_eur": target1_eur,
+        "target2_eur": target2_eur,
+        "crv": crv,
+        "risk_pct": risk_pct,
+        "reward_pct": reward_pct,
+    }
+
+
+def _scale_patterns_for_chart(patterns: list[dict], rate: float, min_date: str) -> list[dict]:
+    out = []
+    for p in patterns:
+        neck = [{"t": pt["t"], "v": round(pt["v"] * rate, 2)} for pt in p.get("neckline", []) if pt["t"] >= min_date]
+        cont = [{"t": pt["t"], "v": round(pt["v"] * rate, 2)} for pt in p.get("contour", []) if pt["t"] >= min_date]
+        lo = [{"t": pt["t"], "v": round(pt["v"] * rate, 2)} for pt in p.get("lower_line", []) if pt["t"] >= min_date]
+        item = {
+            "code": p["code"],
+            "label": p["label"],
+            "confirmed": bool(p["confirmed"]),
+            "status": p["status"],
+            "neckline_eur": round(float(p["neckline_price"]) * rate, 2),
+            "target_eur": round(float(p["target"]) * rate, 2),
+            "neckline": neck,
+            "contour": cont,
+        }
+        if lo:
+            item["lower_line"] = lo
+        out.append(item)
+    return out
+
+
 # ------------------------------------------------------------------------------
-# Setup-Maschine: Alle 5 Scanner + Score + Trade-Rahmen + Chart-JSON
+# Setup-Maschine: Alle 5 Scanner + Bullische Formationen + Score + Charts + Katalog
 # ------------------------------------------------------------------------------
 def build_all_setups(
     daily_map: dict[str, pd.DataFrame],
@@ -652,9 +1104,11 @@ def build_all_setups(
     sectors: dict[str, str],
     fx_rates: dict[str, float],
     fetch_fundamentals: bool = True,
-) -> tuple[list[dict], dict[str, dict]]:
+) -> tuple[list[dict], dict[str, dict], list[dict]]:
     raw_hits: dict[str, dict] = {}
     weekly_map: dict[str, pd.DataFrame] = {}
+    base_metrics: dict[str, dict] = {}
+    fav_set = set(CUSTOM_TICKERS)
 
     for sym, df_d in daily_map.items():
         if len(df_d) < 60:
@@ -735,6 +1189,23 @@ def build_all_setups(
             details["focus_score"] = swing["score"]
             details["focus_signals"] = swing["signals"]
 
+        # 6. Bullische Chartformationen (ODER-Logik: Doppelboden W, Bullenflagge, Inverse SKS)
+        patterns = detect_bullish_patterns(df_d)
+        if patterns:
+            scanners_hit.append("pattern")
+            details["patterns"] = patterns
+
+        base_metrics[sym] = {
+            "last_close": last_close,
+            "day_chg": round(day_chg, 2),
+            "sma200": sma200,
+            "dist_sma200": round(dist_sma200, 1) if dist_sma200 is not None else None,
+            "rsi14": round(rsi14, 1),
+            "atr14": atr14,
+            "swing": swing,
+            "patterns": patterns,
+        }
+
         if not scanners_hit and not sma_candidate:
             continue
 
@@ -755,6 +1226,7 @@ def build_all_setups(
             "scanners": scanners_hit,
             "details": details,
             "swing": swing,
+            "patterns": patterns,
         }
 
     # Fundamentaldaten & Earnings-Warnungen parallel für alle Kandidaten abrufen
@@ -801,42 +1273,30 @@ def build_all_setups(
             continue
 
         cur = infer_currency(sym, f.get("currency"))
-        rate = fx_rates.get(cur, fx_rates.get("USD", 0.92))
+        rate = get_eur_rate(cur, fx_rates)
         df_d = daily_map[sym]
         swing = h["swing"]
+        patterns = h["patterns"]
 
-        entry_eur = h["last_close"] * rate
-        atr_eur = h["atr14"] * rate
+        tf = _compute_trade_frame(df_d, h["last_close"], h["atr14"], swing, rate)
+        entry_eur = tf["entry_eur"]
+        stop_eur = tf["stop_eur"]
+        target1_eur = tf["target1_eur"]
+        target2_eur = tf["target2_eur"]
+        crv = tf["crv"]
+        risk_pct = tf["risk_pct"]
+        reward_pct = tf["reward_pct"]
 
-        # Technischer Stop-Loss: unter Fokuszone / 15T-Tief, begrenzt auf 1.2x – 2.5x ATR
-        recent_low_eur = float(df_d["Low"].iloc[-15:].min()) * rate
-        tech_stop = recent_low_eur * 0.988
-        if swing and swing.get("focus_band"):
-            tech_stop = min(tech_stop, swing["focus_band"][0] * rate * 0.985)
-        min_stop = entry_eur - 2.5 * atr_eur
-        max_stop = entry_eur - 1.2 * atr_eur
-        stop_eur = max(min_stop, min(max_stop, tech_stop))
-        stop_eur = max(0.01, stop_eur)
-        risk_eur = max(0.01, entry_eur - stop_eur)
-
-        # Kursziele (Ziel 1 & Ziel 2)
-        target1_eur = entry_eur + 2.5 * atr_eur
-        target2_eur = entry_eur + 4.2 * atr_eur
-        if swing and swing["direction"] == "up":
-            sh_eur = swing["swing_high"] * rate
-            ext127_eur = swing["extensions"]["127,2%"] * rate
-            if sh_eur >= entry_eur + 1.4 * atr_eur:
-                target1_eur = sh_eur
-            if ext127_eur > target1_eur * 1.03:
-                target2_eur = ext127_eur
-
-        crv = round((target1_eur - entry_eur) / risk_eur, 1)
-        risk_pct = round((risk_eur / entry_eur) * 100.0, 1) if entry_eur > 0 else 0.0
-        reward_pct = round(((target1_eur - entry_eur) / entry_eur) * 100.0, 1) if entry_eur > 0 else 0.0
-
-        # Einheitlicher Setup-Score (0–100)
+        # Einheitlicher Setup-Score (0–100) mit sanftem Formations-Bonus (+6 / +9 Punkte)
+        core_scanners = [k for k in scanners if k != "pattern"]
         score = 22
-        score += min(32, len(scanners) * 14)                         # Mehrfach-Bestätigung
+        if core_scanners:
+            score += min(32, len(core_scanners) * 14)                 # Mehrfach-Bestätigung
+        else:
+            score += 14                                               # Reine Chartformation (ODER-Logik)
+        if patterns:
+            any_confirmed = any(p["confirmed"] for p in patterns)
+            score += 9 if (any_confirmed or len(patterns) >= 2) else 6
         if "focus" in scanners:
             f_sc = h["details"].get("focus_score", 2)
             score += min(16, f_sc * 5)
@@ -865,6 +1325,8 @@ def build_all_setups(
             setup_type = f"Mehrfach ({len(scanners)}×)"
         elif "focus" in scanners:
             setup_type = f"Fokuszone ({h['details'].get('focus_score', 2)}×)"
+        elif "pattern" in scanners and patterns:
+            setup_type = patterns[0]["label"]
         elif "sma200" in scanners:
             setup_type = "200 SMA Qualität"
         elif "bollinger" in scanners:
@@ -874,9 +1336,22 @@ def build_all_setups(
         else:
             setup_type = "Trend-Momentum"
 
+        pattern_summary = [
+            {
+                "code": p["code"],
+                "label": p["label"],
+                "status": p["status"],
+                "confirmed": bool(p["confirmed"]),
+                "neckline_eur": round(float(p["neckline_price"]) * rate, 2),
+                "target_eur": round(float(p["target"]) * rate, 2),
+            }
+            for p in patterns
+        ]
+
         setups.append({
             "symbol": sym,
             "name": f["name"],
+            "aliases": SEARCH_ALIASES.get(sym, []),
             "sector": f["sector"],
             "indices": membership.get(sym, []),
             "price_eur": round(entry_eur, 2),
@@ -896,6 +1371,7 @@ def build_all_setups(
             "bb_comp_pct": h["details"].get("bb_comp_pct"),
             "focus_score": h["details"].get("focus_score"),
             "focus_signals": h["details"].get("focus_signals", []),
+            "patterns": pattern_summary,
             "stop_eur": round(stop_eur, 2),
             "target1_eur": round(target1_eur, 2),
             "target2_eur": round(target2_eur, 2),
@@ -905,17 +1381,18 @@ def build_all_setups(
             "earnings_date": f["earnings_date"],
             "earnings_days": f["earnings_days"],
             "tv_url": tradingview_url(sym),
+            "tv_symbol": tradingview_symbol(sym),
             "has_chart": False,
         })
 
     # Sortieren nach höchstem Setup-Score, dann Mehrfach-Anzahl, dann CRV
     setups.sort(key=lambda s: (s["score"], len(s["scanners"]), s["crv"]), reverse=True)
 
-    # Kompakte Chart-Daten für Top 140 Setups (garantiert alle Mehrfach, Fokus, SMA200, Bollinger, VolPop)
-    priority_syms = []
-    seen_p = set()
+    # Kompakte Chart-Daten für Top 140 Setups + GARANTIERT alle 102 Favoriten (auch ohne Scanner-Signal)
+    priority_syms: list[str] = []
+    seen_p: set[str] = set()
     for s in setups:
-        if len(s["scanners"]) >= 2 or any(k in s["scanners"] for k in ("focus", "sma200", "bollinger", "volpop")):
+        if len(s["scanners"]) >= 2 or any(k in s["scanners"] for k in ("focus", "sma200", "bollinger", "volpop", "pattern")):
             if s["symbol"] not in seen_p:
                 priority_syms.append(s["symbol"])
                 seen_p.add(s["symbol"])
@@ -926,17 +1403,33 @@ def build_all_setups(
             priority_syms.append(s["symbol"])
             seen_p.add(s["symbol"])
 
+    # Alle 102 Favoriten immer mit in charts.json aufnehmen (sofern Kursdaten vorliegen)
+    for fav_sym in CUSTOM_TICKERS:
+        if fav_sym in daily_map and fav_sym in base_metrics and fav_sym not in seen_p:
+            priority_syms.append(fav_sym)
+            seen_p.add(fav_sym)
+
     setup_by_sym = {s["symbol"]: s for s in setups}
     charts: dict[str, dict] = {}
+    catalog_by_sym: dict[str, dict] = {}
+
     for sym in priority_syms:
-        s = setup_by_sym[sym]
+        s = setup_by_sym.get(sym)
+        bm = base_metrics[sym]
         df_d = daily_map[sym]
         df_w = weekly_map[sym]
-        f = fundamentals[sym]
+        f = fundamentals.get(sym, {
+            "currency": None,
+            "name": names.get(sym, sym),
+            "sector": sectors.get(sym, ""),
+            "earnings_date": None,
+            "earnings_days": None,
+        })
         cur = infer_currency(sym, f.get("currency"))
-        rate = fx_rates.get(cur, fx_rates.get("USD", 0.92))
+        rate = get_eur_rate(cur, fx_rates)
 
         view_d = df_d.iloc[-min(160, len(df_d)) :]
+        min_date = pd.Timestamp(view_d.index[0]).strftime("%Y-%m-%d")
         sma200_s = (df_d["Close"].rolling(200).mean() * rate).reindex(view_d.index)
         ema50d_s = (calc_ema(df_d["Close"], 50) * rate).reindex(view_d.index)
         ema50w_s = (calc_ema(df_w["Close"], 50) * rate).reindex(view_d.index, method="ffill") if len(df_w) >= 20 else pd.Series(np.nan, index=view_d.index)
@@ -965,22 +1458,42 @@ def build_all_setups(
             if pd.notna(v50w):
                 ema50w_pts.append({"t": dt_str, "v": round(float(v50w), 2)})
 
-        sw = raw_hits[sym]["swing"]
+        sw = bm["swing"]
+        if s is not None:
+            stop_eur = s["stop_eur"]
+            target1_eur = s["target1_eur"]
+            target2_eur = s["target2_eur"]
+            price_eur = s["price_eur"]
+            risk_pct = s["risk_pct"]
+            reward_pct = s["reward_pct"]
+            crv = s["crv"]
+        else:
+            tf = _compute_trade_frame(df_d, bm["last_close"], bm["atr14"], sw, rate)
+            price_eur = round(tf["entry_eur"], 2)
+            stop_eur = round(tf["stop_eur"], 2)
+            target1_eur = round(tf["target1_eur"], 2)
+            target2_eur = round(tf["target2_eur"], 2)
+            risk_pct = tf["risk_pct"]
+            reward_pct = tf["reward_pct"]
+            crv = tf["crv"]
+
+        chart_patterns = _scale_patterns_for_chart(bm["patterns"], rate, min_date)
         chart_obj = {
             "symbol": sym,
             "candles": candles,
             "sma200": sma200_pts,
             "ema50d": ema50d_pts,
             "ema50w": ema50w_pts,
-            "stop": s["stop_eur"],
-            "target1": s["target1_eur"],
-            "target2": s["target2_eur"],
+            "stop": stop_eur,
+            "target1": target1_eur,
+            "target2": target2_eur,
             "fibos": {},
             "swing_high": None,
             "swing_low": None,
             "open_gaps": [],
             "focus_band": None,
             "channel": None,
+            "patterns": chart_patterns,
         }
         if sw:
             chart_obj["fibos"] = {k: round(v * rate, 2) for k, v in sw["fibos"].items()}
@@ -1003,9 +1516,92 @@ def build_all_setups(
             }
 
         charts[sym] = chart_obj
-        s["has_chart"] = True
+        if s is not None:
+            s["has_chart"] = True
 
-    return setups, charts
+        catalog_by_sym[sym] = {
+            "symbol": sym,
+            "name": s["name"] if s else f["name"],
+            "aliases": SEARCH_ALIASES.get(sym, []),
+            "sector": s["sector"] if s else f["sector"],
+            "indices": membership.get(sym, ["Favorit"] if sym in fav_set else []),
+            "is_favorite": sym in fav_set,
+            "has_setup": s is not None,
+            "has_chart": True,
+            "score": s["score"] if s else None,
+            "setup_type": s["setup_type"] if s else "Favorit (kein Signal)",
+            "price_eur": price_eur,
+            "day_chg": bm["day_chg"],
+            "dist_sma200": bm["dist_sma200"],
+            "rsi14": bm["rsi14"],
+            "stop_eur": stop_eur,
+            "target1_eur": target1_eur,
+            "target2_eur": target2_eur,
+            "risk_pct": risk_pct,
+            "reward_pct": reward_pct,
+            "crv": crv,
+            "focus_signals": s["focus_signals"] if s else (sw["signals"] if sw else []),
+            "patterns": s["patterns"] if s else [
+                {
+                    "code": cp["code"],
+                    "label": cp["label"],
+                    "status": cp["status"],
+                    "confirmed": cp["confirmed"],
+                    "neckline_eur": cp["neckline_eur"],
+                    "target_eur": cp["target_eur"],
+                }
+                for cp in chart_patterns
+            ],
+            "earnings_date": s["earnings_date"] if s else None,
+            "earnings_days": s["earnings_days"] if s else None,
+            "tv_url": tradingview_url(sym),
+            "tv_symbol": tradingview_symbol(sym),
+        }
+
+    # Auch Favoriten ohne lokale Kursdaten (z.B. Demo oder kurzfristiger API-Ausfall) im Katalog aufführen (TradingView-Fallback)
+    for fav_sym in CUSTOM_TICKERS:
+        if fav_sym not in catalog_by_sym:
+            catalog_by_sym[fav_sym] = {
+                "symbol": fav_sym,
+                "name": names.get(fav_sym, KNOWN_COMPANY_NAMES.get(fav_sym, fav_sym)),
+                "aliases": SEARCH_ALIASES.get(fav_sym, []),
+                "sector": sectors.get(fav_sym, ""),
+                "indices": membership.get(fav_sym, ["Favorit"]),
+                "is_favorite": True,
+                "has_setup": False,
+                "has_chart": False,
+                "score": None,
+                "setup_type": "Favorit (TradingView)",
+                "price_eur": None,
+                "day_chg": None,
+                "dist_sma200": None,
+                "rsi14": None,
+                "stop_eur": None,
+                "target1_eur": None,
+                "target2_eur": None,
+                "risk_pct": None,
+                "reward_pct": None,
+                "crv": None,
+                "focus_signals": [],
+                "patterns": [],
+                "earnings_date": None,
+                "earnings_days": None,
+                "tv_url": tradingview_url(fav_sym),
+                "tv_symbol": tradingview_symbol(fav_sym),
+            }
+
+    # Sortierung des Chart-Katalogs: aktive Setups (nach Score) zuerst, dann Favoriten mit Chart, dann alphabetisch
+    chart_catalog = sorted(
+        catalog_by_sym.values(),
+        key=lambda x: (
+            0 if x["has_setup"] else 1,
+            -(x["score"] or 0),
+            0 if x["has_chart"] else 1,
+            x["name"].lower(),
+        ),
+    )
+
+    return setups, charts, chart_catalog
 
 
 # ------------------------------------------------------------------------------
@@ -1069,23 +1665,39 @@ def fetch_sectors() -> dict:
     }
 
 
-def _fetch_fred_series(series_id: str) -> pd.Series | None:
-    try:
-        resp = requests.get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}", headers=HTTP_HEADERS, timeout=10)
-        if resp.status_code != 200 or not resp.text:
-            return None
-        df = pd.read_csv(io.StringIO(resp.text))
-        if df.shape[1] < 2:
-            return None
-        dcol, vcol = df.columns[0], df.columns[1]
-        df[vcol] = pd.to_numeric(df[vcol], errors="coerce")
-        df = df.dropna(subset=[vcol])
-        if df.empty:
-            return None
-        df[dcol] = pd.to_datetime(df[dcol])
-        return df.set_index(dcol)[vcol].sort_index()
-    except Exception:
-        return None
+def _fetch_fred_series(series_id: str, timeout: int = 20, retries: int = 3) -> pd.Series | None:
+    """Lädt eine FRED-Zeitreihe robust mit 20s Timeout, Retry-Backoff & kompaktem Zeitfenster."""
+    cosd = (date.today() - timedelta(days=1100)).isoformat()
+    urls = [
+        f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={cosd}",
+        f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={cosd}",
+        f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}",
+    ]
+    hdrs = {
+        **HTTP_HEADERS,
+        "Accept": "text/csv,text/plain;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    for attempt in range(retries):
+        url = urls[min(attempt, len(urls) - 1)]
+        try:
+            resp = requests.get(url, headers=hdrs, timeout=timeout)
+            if resp.status_code == 200 and resp.text and not resp.text.lstrip().startswith("<"):
+                df = pd.read_csv(io.StringIO(resp.text))
+                if df.shape[1] >= 2:
+                    dcol, vcol = df.columns[0], df.columns[1]
+                    df[vcol] = pd.to_numeric(df[vcol], errors="coerce")
+                    df = df.dropna(subset=[vcol])
+                    if not df.empty:
+                        df[dcol] = pd.to_datetime(df[dcol], errors="coerce")
+                        df = df.dropna(subset=[dcol])
+                        if not df.empty:
+                            return df.set_index(dcol)[vcol].sort_index()
+        except Exception:
+            pass
+        if attempt < retries - 1:
+            time.sleep(1.5 * (attempt + 1))
+    return None
 
 
 def _fg_rating_de(score: float | None) -> str:
@@ -1105,7 +1717,7 @@ def _fg_rating_de(score: float | None) -> str:
 def _fetch_fear_and_greed(vix_val: float | None, sp50_pct: float | None) -> dict | None:
     try:
         hdrs = {**HTTP_HEADERS, "Accept": "application/json", "Referer": "https://edition.cnn.com/markets/fear-and-greed"}
-        resp = requests.get("https://production.dataviz.cnn.io/index/fearandgreed/graphdata", headers=hdrs, timeout=10)
+        resp = requests.get("https://production.dataviz.cnn.io/index/fearandgreed/graphdata", headers=hdrs, timeout=12)
         if resp.status_code == 200:
             fg = resp.json().get("fear_and_greed", {})
             if fg.get("score") is not None:
@@ -1313,10 +1925,26 @@ def compute_traffic_light(macro: dict, schedule: list[dict], today_d: date | Non
     }
 
 
+def _load_previous_live_indicators() -> dict:
+    """Liest vorhandene Live-Makro-Indikatoren als Notfall-Fallback bei temporärem FRED-Ausfall."""
+    try:
+        lp = DATA_DIR / "latest.json"
+        if lp.exists():
+            prev = json.loads(lp.read_text(encoding="utf-8"))
+            if not prev.get("is_demo"):
+                ind = (prev.get("macro") or {}).get("indicators")
+                if isinstance(ind, dict):
+                    return ind
+    except Exception:
+        pass
+    return {}
+
+
 def fetch_macro() -> dict:
     market = {"vix": None, "vix_chg": None, "us10y": None, "sp500": None, "sp500_sma50_pct": None, "sp500_sma200_pct": None}
+    irx_series: pd.Series | None = None
     try:
-        m = yf.download(["^VIX", "^TNX", "^GSPC"], period="1y", interval="1d", group_by="ticker", progress=False)
+        m = yf.download(["^VIX", "^TNX", "^IRX", "^GSPC"], period="1y", interval="1d", group_by="ticker", progress=False)
         v_df = extract_ticker_df(m, "^VIX")
         if v_df is not None and len(v_df["Close"].dropna()) >= 2:
             vc = v_df["Close"].dropna()
@@ -1325,6 +1953,9 @@ def fetch_macro() -> dict:
         t_df = extract_ticker_df(m, "^TNX")
         if t_df is not None and not t_df["Close"].dropna().empty:
             market["us10y"] = _clean_float(t_df["Close"].dropna().iloc[-1], 2)
+        irx_df = extract_ticker_df(m, "^IRX")
+        if irx_df is not None and not irx_df["Close"].dropna().empty:
+            irx_series = irx_df["Close"].dropna()
         s_df = extract_ticker_df(m, "^GSPC")
         if s_df is not None and not s_df["Close"].dropna().empty:
             sc = s_df["Close"].dropna()
@@ -1341,9 +1972,10 @@ def fetch_macro() -> dict:
 
     fred_ids = ["CPIAUCSL", "CPILFESL", "UNRATE", "PAYEMS", "ICSA", "FEDFUNDS"]
     fred_res = {}
-    with ThreadPoolExecutor(max_workers=7) as ex:
+    # Moderater Thread-Pool (3 Worker), damit FRED nicht drosselt, mit 20s Timeout + Retry
+    with ThreadPoolExecutor(max_workers=3) as ex:
         fut_fg = ex.submit(_fetch_fear_and_greed, market["vix"], market["sp500_sma50_pct"])
-        futs = {sid: ex.submit(_fetch_fred_series, sid) for sid in fred_ids}
+        futs = {sid: ex.submit(_fetch_fred_series, sid, 20, 3) for sid in fred_ids}
         fg = fut_fg.result()
         for sid, fut in futs.items():
             fred_res[sid] = fut.result()
@@ -1368,18 +2000,36 @@ def fetch_macro() -> dict:
         p = float(pay.iloc[-2]) - float(pay.iloc[-3])
         nfp = {"val": int(round(c)), "prev": int(round(p)), "diff": int(round(c - p)), "date": pay.index[-1].strftime("%m/%Y")}
 
+    # ^IRX Fallback für US-Leitzins, falls FRED FEDFUNDS nicht erreichbar war
+    fedfunds = _latest(fred_res.get("FEDFUNDS"))
+    if fedfunds is None and irx_series is not None and len(irx_series) >= 2:
+        c = float(irx_series.iloc[-1])
+        p = float(irx_series.iloc[-2])
+        if c > 20.0:
+            c /= 10.0
+            p /= 10.0
+        fedfunds = {
+            "val": round(c, 2),
+            "prev": round(p, 2),
+            "diff": round(c - p, 2),
+            "date": f"{pd.Timestamp(irx_series.index[-1]).strftime('%d.%m.%y')} (^IRX)",
+        }
+
+    prev_ind = _load_previous_live_indicators()
+    indicators = {
+        "cpi_yoy": _yoy(fred_res.get("CPIAUCSL")) or prev_ind.get("cpi_yoy"),
+        "core_cpi_yoy": _yoy(fred_res.get("CPILFESL")) or prev_ind.get("core_cpi_yoy"),
+        "unrate": _latest(fred_res.get("UNRATE")) or prev_ind.get("unrate"),
+        "nfp": nfp or prev_ind.get("nfp"),
+        "icsa": _latest(fred_res.get("ICSA"), scale=0.001, fmt="%d.%m.%y") or prev_ind.get("icsa"),
+        "fedfunds": fedfunds or prev_ind.get("fedfunds"),
+    }
+
     schedule = build_macro_schedule()
     macro_obj = {
         "market": market,
         "fear_greed": fg,
-        "indicators": {
-            "cpi_yoy": _yoy(fred_res.get("CPIAUCSL")),
-            "core_cpi_yoy": _yoy(fred_res.get("CPILFESL")),
-            "unrate": _latest(fred_res.get("UNRATE")),
-            "nfp": nfp,
-            "icsa": _latest(fred_res.get("ICSA"), scale=0.001, fmt="%d.%m.%y"),
-            "fedfunds": _latest(fred_res.get("FEDFUNDS")),
-        },
+        "indicators": indicators,
         "schedule": schedule,
     }
     macro_obj["traffic_light"] = compute_traffic_light(macro_obj, schedule)
@@ -1392,25 +2042,62 @@ def fetch_macro() -> dict:
 def generate_demo_data() -> tuple[dict, dict]:
     rng = np.random.default_rng(42)
     dates = pd.date_range(end=pd.Timestamp(date.today()), periods=480, freq="B")
+    # (sym, name, sector, indices, start_price, mode, squeeze, spike)
+    # mode: "pullback" | "double_bottom" | "bull_flag" | "inv_hs" | "quiet" | "trend"
     demo_specs = [
-        ("AAPL", "Apple", "Information Technology", ["S&P 500", "Favorit"], 180, True, False, True),
-        ("SAP.DE", "SAP", "Information Technology", ["DAX 40"], 205, True, True, False),
-        ("7203.T", "Toyota Motor", "Consumer Discretionary", ["Favorit"], 2900, True, False, True),
-        ("2318.HK", "Ping An Insurance", "Financials", ["Favorit"], 48, True, False, False),
-        ("ASML.AS", "ASML Holding", "Information Technology", ["Favorit"], 740, False, True, True),
-        ("000660.KS", "SK Hynix", "Information Technology", ["Favorit"], 195000, True, False, True),
-        ("RY.TO", "Royal Bank of Canada", "Financials", ["Favorit"], 165, False, True, False),
-        ("MC.PA", "LVMH", "Consumer Discretionary", ["CAC 40"], 680, True, False, False),
+        ("AAPL", "Apple", "Information Technology", ["S&P 500", "Favorit"], 180.0, "pullback", False, True),
+        ("NVDA", "NVIDIA", "Information Technology", ["S&P 500", "Favorit"], 110.0, "bull_flag", False, True),
+        ("MUV2.DE", "Münchener Rück (Munich Re)", "Financials", ["DAX 40", "Favorit"], 480.0, "double_bottom", False, False),
+        ("AV.L", "Aviva", "Financials", ["Favorit"], 490.0, "inv_hs", False, False),
+        ("LGEN.L", "Legal & General", "Financials", ["Favorit"], 235.0, "quiet", False, False),
+        ("GOOGL", "Alphabet (Google)", "Communication Services", ["S&P 500", "Favorit"], 175.0, "quiet", False, False),
+        ("PROT.OL", "Protector Forsikring", "Financials", ["Favorit"], 295.0, "quiet", False, False),
+        ("8058.T", "Mitsubishi Corp. (Tokio)", "Industrials", ["Favorit"], 2850.0, "pullback", False, False),
+        ("SAP.DE", "SAP", "Information Technology", ["DAX 40"], 205.0, "pullback", True, False),
+        ("7203.T", "Toyota Motor", "Consumer Discretionary", ["Favorit"], 2900.0, "pullback", False, True),
+        ("2318.HK", "Ping An Insurance", "Financials", ["Favorit"], 48.0, "pullback", False, False),
+        ("ASML.AS", "ASML Holding", "Information Technology", ["Favorit"], 740.0, "trend", True, True),
+        ("000660.KS", "SK Hynix", "Information Technology", ["Favorit"], 195000.0, "pullback", False, True),
+        ("RY.TO", "Royal Bank of Canada", "Financials", ["Favorit"], 165.0, "trend", True, False),
+        ("MC.PA", "LVMH", "Consumer Discretionary", ["CAC 40"], 680.0, "pullback", False, False),
     ]
     daily_map, membership, names, sectors = {}, {}, {}, {}
-    for sym, nm, sec, idx, start, pullback, squeeze, spike in demo_specs:
-        base = start * np.cumprod(1 + rng.normal(0.0004, 0.01, 360))
+    for sym, nm, sec, idx, start, mode, squeeze, spike in demo_specs:
+        base = start * np.cumprod(1 + rng.normal(0.0004, 0.009, 360))
         a = float(base[-1])
-        if pullback:
+        if mode == "pullback":
             leg1 = np.linspace(a, a * 1.15, 40)
             leg2 = np.linspace(a * 1.21, a * 1.50, 45)
             leg3 = np.linspace(a * 1.48, a * 1.19, 35)
-            tail = np.concatenate([leg1, leg2, leg3]) + rng.normal(0, a * 0.005, 120)
+            tail = np.concatenate([leg1, leg2, leg3]) + rng.normal(0, a * 0.004, 120)
+        elif mode == "double_bottom":
+            # Klassisches W-Muster: Abstieg -> Boden 1 -> Nackenlinie -> Boden 2 -> Ausbruch an Nackenlinie
+            s1 = np.linspace(a * 1.14, a * 0.94, 30)
+            s2 = np.linspace(a * 0.94, a * 1.08, 25)
+            s3 = np.linspace(a * 1.08, a * 0.95, 25)
+            s4 = np.linspace(a * 0.95, a * 1.095, 20)
+            pre = np.linspace(a, a * 1.14, 20)
+            tail = np.concatenate([pre, s1, s2, s3, s4]) + rng.normal(0, a * 0.0025, 120)
+        elif mode == "bull_flag":
+            # Starker Aufwärtsimpuls (Mast) + enger leicht abfallender Flaggenkanal + frischer Ausbruch
+            pre = np.linspace(a, a * 1.02, 85) + rng.normal(0, a * 0.006, 85)
+            pole = np.linspace(a * 1.02, a * 1.22, 18) + rng.normal(0, a * 0.003, 18)
+            flag = np.linspace(a * 1.215, a * 1.165, 16) + rng.normal(0, a * 0.004, 16)
+            brk = np.array([a * 1.212])
+            tail = np.concatenate([pre, pole, flag, brk])
+        elif mode == "inv_hs":
+            # Linke Schulter -> Nackenlinie 1 -> tiefer Kopf -> Nackenlinie 2 -> Rechte Schulter -> Ausbruch
+            pre = np.linspace(a * 1.05, a * 1.12, 18)
+            ls = np.linspace(a * 1.12, a * 0.95, 16)
+            n1 = np.linspace(a * 0.95, a * 1.06, 15)
+            hd = np.linspace(a * 1.06, a * 0.84, 18)
+            n2 = np.linspace(a * 0.84, a * 1.065, 18)
+            rs = np.linspace(a * 1.065, a * 0.96, 16)
+            up = np.linspace(a * 0.96, a * 1.075, 19)
+            tail = np.concatenate([pre, ls, n1, hd, n2, rs, up]) + rng.normal(0, a * 0.0025, 120)
+        elif mode == "quiet":
+            # Favorit ohne aktives Scanner-Signal (leicht abwärts unter EMA50/SMA200, kein Squeeze, kein Muster)
+            tail = np.linspace(a * 1.12, a * 0.88, 120) + rng.normal(0, a * 0.015, 120)
         else:
             tail = a * np.cumprod(1 + rng.normal(0.002, 0.002 if squeeze else 0.01, 120))
         c = np.concatenate([base, tail])
@@ -1419,7 +2106,7 @@ def generate_demo_data() -> tuple[dict, dict]:
         o = np.roll(c, 1); o[0] = c[0]
         h = np.maximum(o, c) * 1.007
         l = np.minimum(o, c) * 0.993
-        if pullback:
+        if mode == "pullback":
             h[399] = a * 1.155
             l[400] = a * 1.20
         v = rng.integers(800_000, 1_800_000, len(c)).astype(float)
@@ -1430,8 +2117,11 @@ def generate_demo_data() -> tuple[dict, dict]:
         names[sym] = nm
         sectors[sym] = sec
 
-    fx = {"EUR": 1.0, "USD": 0.92, "JPY": 0.0061, "HKD": 0.118, "KRW": 0.00067, "CAD": 0.67}
-    setups, charts = build_all_setups(daily_map, membership, names, sectors, fx, fetch_fundamentals=False)
+    fx = {
+        "EUR": 1.0, "USD": 0.92, "CHF": 1.06, "NOK": 0.085, "CAD": 0.67,
+        "SGD": 0.69, "KRW": 0.00067, "GBP": 1.18, "GBp": 0.0118, "JPY": 0.0061, "HKD": 0.118,
+    }
+    setups, charts, chart_catalog = build_all_setups(daily_map, membership, names, sectors, fx, fetch_fundamentals=False)
     if setups:
         setups[0]["earnings_date"] = (date.today() + timedelta(days=5)).strftime("%d.%m.%Y")
         setups[0]["earnings_days"] = 5
@@ -1473,17 +2163,20 @@ def generate_demo_data() -> tuple[dict, dict]:
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "is_demo": True,
         "universe_count": len(daily_map),
+        "favorites_count": len(CUSTOM_TICKERS),
         "eurusd": round(1.0 / fx["USD"], 4),
         "counts": {
             "total": len(setups),
             "multi": sum(1 for s in setups if len(s["scanners"]) >= 2),
             "focus": sum(1 for s in setups if "focus" in s["scanners"]),
+            "pattern": sum(1 for s in setups if "pattern" in s["scanners"]),
             "sma200": sum(1 for s in setups if "sma200" in s["scanners"]),
             "bollinger": sum(1 for s in setups if "bollinger" in s["scanners"]),
             "trend": sum(1 for s in setups if "trend" in s["scanners"]),
             "volpop": sum(1 for s in setups if "volpop" in s["scanners"]),
         },
         "setups": setups,
+        "chart_catalog": chart_catalog,
         "sectors": sectors_obj,
         "macro": macro_obj,
     }
@@ -1500,11 +2193,11 @@ def main():
         print("Erzeuge Demo-Datensatz...")
         latest, charts = generate_demo_data()
     else:
-        print("1. Lade Aktien-Universum (S&P 500, DAX 40, CAC 40 + 89 Favoriten)...")
+        print(f"1. Lade Aktien-Universum (S&P 500, DAX 40, CAC 40 + {len(CUSTOM_TICKERS)} Favoriten)...")
         tickers, membership, names, sectors = fetch_universe()
         print(f"   -> {len(tickers)} eindeutige Ticker erfasst.")
 
-        print("2. Lade Wechselkurse (EUR), Sektoren (27) & US-Makro (FRED/VIX/Fear&Greed)...")
+        print("2. Lade Wechselkurse (EUR inkl. GBp/100), Sektoren (27) & US-Makro (FRED/VIX/Fear&Greed/^IRX)...")
         with ThreadPoolExecutor(max_workers=3) as ex:
             f_fx = ex.submit(fetch_fx_rates)
             f_sec = ex.submit(fetch_sectors)
@@ -1517,25 +2210,28 @@ def main():
         daily_map = download_daily_chunked(tickers, chunk_size=120)
         print(f"   -> Kursdaten für {len(daily_map)} Aktien geladen.")
 
-        print("4. Berechne alle 5 Swing-Scanner, Setup-Scores, Trade-Rahmen & Charts...")
-        setups, charts = build_all_setups(daily_map, membership, names, sectors, fx_rates, fetch_fundamentals=True)
-        print(f"   -> {len(setups)} Setups gefunden, {len(charts)} Charts vorbereitet.")
+        print("4. Berechne alle Swing-Scanner, bullische Formationen, Setup-Scores, Trade-Rahmen & Charts...")
+        setups, charts, chart_catalog = build_all_setups(daily_map, membership, names, sectors, fx_rates, fetch_fundamentals=True)
+        print(f"   -> {len(setups)} Setups gefunden, {len(charts)} Charts & {len(chart_catalog)} Katalog-Einträge vorbereitet.")
 
         latest = {
             "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "is_demo": False,
             "universe_count": len(daily_map),
+            "favorites_count": len(CUSTOM_TICKERS),
             "eurusd": round(1.0 / fx_rates.get("USD", 0.92), 4),
             "counts": {
                 "total": len(setups),
                 "multi": sum(1 for s in setups if len(s["scanners"]) >= 2),
                 "focus": sum(1 for s in setups if "focus" in s["scanners"]),
+                "pattern": sum(1 for s in setups if "pattern" in s["scanners"]),
                 "sma200": sum(1 for s in setups if "sma200" in s["scanners"]),
                 "bollinger": sum(1 for s in setups if "bollinger" in s["scanners"]),
                 "trend": sum(1 for s in setups if "trend" in s["scanners"]),
                 "volpop": sum(1 for s in setups if "volpop" in s["scanners"]),
             },
             "setups": setups,
+            "chart_catalog": chart_catalog,
             "sectors": sectors_obj,
             "macro": macro_obj,
         }

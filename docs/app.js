@@ -12,7 +12,8 @@
     search: "",
     sectorSort: "chg_1w",
     selectedSymbol: null,
-    layers: { fibo: true, mas: true, trade: true, channel: true, gaps: true },
+    customTvQuery: null,
+    layers: { patterns: true, fibo: true, mas: true, trade: true, channel: true, gaps: true },
     watchlist: loadWatchlist(),
     lwChart: null,
     resizeObserver: null,
@@ -24,18 +25,131 @@
     trend: "📈 Trend",
     volpop: "🚀 Vol-Pop",
     focus: "📐 Fokuszone",
+    pattern: "🔷 Formation",
   };
 
   const FILTER_HINTS = {
-    all: "Sortiert nach höchstem Setup-Score (Mehrfach-Signale, Fokuszone, Trend, Qualität & CRV).",
+    all: "Sortiert nach höchstem Setup-Score (Mehrfach-Signale, Fokuszone, Formationen, Trend, Qualität & CRV).",
     watchlist: "Deine persönlich mit ★ angepinnten Swing-Kandidaten (lokal auf diesem Gerät gespeichert).",
     multi: "Aktien, die gleichzeitig in 2 oder mehr Scannern auftauchen – stärkste Bestätigung.",
     focus: "Long-Pullbacks direkt (±2 %) an einer Überlagerung aus Auto-Fibo, SMA 200, Wochen-EMA 50, Support oder offenem Gap.",
+    pattern: "Nur bullische Chartformationen (Doppelboden W, Bullenflagge, Inverse SKS) – ODER-Logik mit sanftem Bonus (+6/+9 Pkt.), inkl. Nackenlinie & Kontur im Chart.",
     sma200: "Profitable Qualitätsaktien (ROE ≥ 12 % oder Marge ≥ 8 %) innerhalb von ±5 % der 200-Tage-Linie.",
     bollinger: "Extreme Volatilitäts-Kompression (Bandbreite ≤ 8 % & ≥ 30 % enger als üblich) – Ausbruch beobachten.",
     trend: "Aufwärtstrend auf Wochen- (EMA 50) & Tagesbasis (EMA 20) mit starkem Wochen-ADX > 20.",
     volpop: "Starker Tagesimpuls (≥ +2,0 % Kursplus & ≥ 1,8× Normalvolumen gegenüber 20-Tage-Schnitt).",
   };
+
+  const FALLBACK_ALIASES = {
+    "GOOGL": ["Google", "Alphabet", "GOOG"],
+    "PROT.OL": ["Protektor", "Protector", "Protector Forsikring"],
+    "MUV2.DE": ["Munich Re", "Münchener Rück", "Muenchner Rueck"],
+    "HNR1.DE": ["Hannover Re", "Hannover Rück", "Hannover Rueck"],
+    "ALV.DE": ["Allianz"],
+    "CS.PA": ["AXA"],
+    "AV.L": ["Aviva"],
+    "LGEN.L": ["Legal & General", "L&G"],
+    "ADM.L": ["Admiral", "Admiral Group"],
+    "PRU.L": ["Prudential UK", "Prudential London", "Prudential plc"],
+    "PRU": ["Prudential US", "Prudential Financial"],
+    "PGR": ["Progressive"],
+    "GJF.OL": ["Gjensidige", "Gjensidige Forsikring"],
+    "STB.OL": ["Storebrand"],
+    "8058.T": ["Mitsubishi", "Mitsubishi Corp", "Mitsubishi Tokio"],
+    "MSBHF": ["Mitsubishi ADR"],
+    "META": ["Facebook", "Meta"],
+    "BRK-B": ["Berkshire", "Buffett"],
+    "ZURN.SW": ["Zürich", "Zurich"],
+    "FHZN.SW": ["Flughafen Zürich", "Zurich Airport"],
+    "EIN.DE": ["Einhell"],
+  };
+
+  function normText(str) {
+    return String(str ?? "")
+      .toLowerCase()
+      .replace(/ä/g, "a")
+      .replace(/ö/g, "o")
+      .replace(/ü/g, "u")
+      .replace(/ß/g, "ss")
+      .trim();
+  }
+
+  function toTradingViewSymbol(rawInput) {
+    const t = String(rawInput || "").trim().toUpperCase();
+    if (!t) return "SPY";
+    if (t.includes(":")) return t;
+    const specialMap = {
+      "^GSPC": "SP:SPX",
+      "^NDX": "NASDAQ:NDX",
+      "^GDAXI": "XETR:DAX",
+      "^N225": "TSE:NI225",
+      "^HSI": "HSI:HSI",
+      "DX-Y.NYB": "TVC:DXY",
+      "BTC-USD": "BITSTAMP:BTCUSD",
+    };
+    if (specialMap[t]) return specialMap[t];
+    const exchangeMap = [
+      [".DE", "XETR"], [".PA", "EURONEXT"], [".AS", "EURONEXT"], [".BR", "EURONEXT"],
+      [".MI", "MIL"], [".MC", "BME"], [".SW", "SIX"], [".HE", "OMXHEX"], [".OL", "OSL"],
+      [".TO", "TSX"], [".V", "TSXV"], [".SI", "SGX"], [".KS", "KRX"], [".L", "LSE"],
+      [".T", "TSE"], [".HK", "HKEX"],
+    ];
+    for (const [suffix, exch] of exchangeMap) {
+      if (t.endsWith(suffix)) {
+        let base = t.slice(0, -suffix.length).replace(/-/g, "_");
+        if (suffix === ".HK") base = base.replace(/^0+/, "") || base;
+        return `${exch}:${base}`;
+      }
+    }
+    return t.replace(/-/g, ".");
+  }
+
+  function toTradingViewUrl(symbolOrTv) {
+    const tvSym = toTradingViewSymbol(symbolOrTv);
+    return `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(tvSym)}`;
+  }
+
+  function getItemAliases(item) {
+    const fromItem = Array.isArray(item && item.aliases) ? item.aliases : [];
+    const fromFallback = (item && FALLBACK_ALIASES[item.symbol]) || [];
+    return [...new Set([...fromItem, ...fromFallback])];
+  }
+
+  function getChartCatalog() {
+    if (!state.latest) return [];
+    if (Array.isArray(state.latest.chart_catalog) && state.latest.chart_catalog.length) {
+      return state.latest.chart_catalog;
+    }
+    // Abwärtskompatibilität für ältere latest.json ohne chart_catalog
+    return (state.latest.setups || []).map((s) => ({
+      symbol: s.symbol,
+      name: s.name,
+      aliases: getItemAliases(s),
+      sector: s.sector || "",
+      indices: s.indices || [],
+      is_favorite: (s.indices || []).includes("Favorit"),
+      has_setup: true,
+      has_chart: Boolean(s.has_chart),
+      score: s.score,
+      setup_type: s.setup_type,
+      price_eur: s.price_eur,
+      day_chg: s.day_chg,
+      dist_sma200: s.dist_sma200,
+      rsi14: s.rsi14,
+      stop_eur: s.stop_eur,
+      target1_eur: s.target1_eur,
+      target2_eur: s.target2_eur,
+      risk_pct: s.risk_pct,
+      reward_pct: s.reward_pct,
+      crv: s.crv,
+      focus_signals: s.focus_signals || [],
+      patterns: s.patterns || [],
+      earnings_date: s.earnings_date,
+      earnings_days: s.earnings_days,
+      tv_url: s.tv_url || toTradingViewUrl(s.symbol),
+      tv_symbol: s.tv_symbol || toTradingViewSymbol(s.symbol),
+    }));
+  }
 
   function loadWatchlist() {
     try {
@@ -216,16 +330,18 @@
   // ---------------------------------------------------------------------------
   function getFilteredSetups() {
     if (!state.latest || !Array.isArray(state.latest.setups)) return [];
-    const q = state.search.trim().toLowerCase();
+    const q = normText(state.search);
     return state.latest.setups.filter((s) => {
       if (state.filter === "watchlist" && !state.watchlist.has(s.symbol)) return false;
       if (state.filter === "multi" && s.scanners.length < 2) return false;
-      if (["focus", "sma200", "bollinger", "trend", "volpop"].includes(state.filter) && !s.scanners.includes(state.filter)) {
+      if (["focus", "pattern", "sma200", "bollinger", "trend", "volpop"].includes(state.filter) && !s.scanners.includes(state.filter)) {
         return false;
       }
       if (state.indexFilter !== "all" && !(s.indices || []).includes(state.indexFilter)) return false;
       if (q) {
-        const hay = `${s.symbol} ${s.name} ${s.sector || ""} ${(s.focus_signals || []).join(" ")}`.toLowerCase();
+        const aliases = getItemAliases(s).join(" ");
+        const patTxt = (s.patterns || []).map((p) => `${p.label} ${p.status}`).join(" ");
+        const hay = normText(`${s.symbol} ${s.name} ${aliases} ${s.sector || ""} ${(s.focus_signals || []).join(" ")} ${patTxt}`);
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -255,8 +371,15 @@
         const scCls = s.score >= 75 ? "score-high" : s.score >= 58 ? "score-mid" : "score-std";
         const chgCls = s.day_chg >= 0 ? "chg-pos" : "chg-neg";
         const starred = state.watchlist.has(s.symbol);
+        const patterns = Array.isArray(s.patterns) ? s.patterns : [];
+
         const scannerBadges = s.scanners
-          .map((k) => `<span class="pill ${k === "focus" || k === "sma200" ? "pill-blue" : "pill-slate"}">${SCANNER_LABELS[k] || k}</span>`)
+          .filter((k) => !(k === "pattern" && patterns.length))
+          .map((k) => `<span class="pill ${k === "focus" || k === "sma200" ? "pill-blue" : k === "pattern" ? "pill-cyan" : "pill-slate"}">${SCANNER_LABELS[k] || k}</span>`)
+          .join("");
+
+        const patternBadges = patterns
+          .map((p) => `<span class="pill pill-cyan">🔷 ${esc(p.label)} (${esc(p.status)})</span>`)
           .join("");
 
         const earningsBadge =
@@ -274,11 +397,13 @@
         const focusLine =
           s.focus_signals && s.focus_signals.length
             ? `<span><b>Fokuszone:</b> ${esc(s.focus_signals.join(" · "))}</span>`
-            : s.bb_comp_pct
-              ? `<span><b>Squeeze:</b> ${s.bb_comp_pct}% enger (BW ${s.bb_bw}%)</span>`
-              : s.dist_sma200 !== null
-                ? `<span><b>SMA 200:</b> ${fmtPct(s.dist_sma200)} · RSI ${s.rsi14}</span>`
-                : `<span><b>W-ADX:</b> ${s.w_adx} · RSI ${s.rsi14}</span>`;
+            : patterns.length
+              ? `<span><b>Formation:</b> ${esc(patterns[0].label)} · Nackenlinie ${fmtEur(patterns[0].neckline_eur)}</span>`
+              : s.bb_comp_pct
+                ? `<span><b>Squeeze:</b> ${s.bb_comp_pct}% enger (BW ${s.bb_bw}%)</span>`
+                : s.dist_sma200 !== null
+                  ? `<span><b>SMA 200:</b> ${fmtPct(s.dist_sma200)} · RSI ${s.rsi14}</span>`
+                  : `<span><b>W-ADX:</b> ${s.w_adx} · RSI ${s.rsi14}</span>`;
 
         const crvCls = s.crv >= 2.0 ? "crv-good" : "";
         return `
@@ -303,7 +428,7 @@
               </div>
             </div>
 
-            <div class="setup-tags">${scannerBadges}${dipBadge}${earningsBadge}</div>
+            <div class="setup-tags">${scannerBadges}${patternBadges}${dipBadge}${earningsBadge}</div>
 
             <div class="trade-plan-strip mono">
               <div class="tp-cell">
@@ -335,96 +460,171 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Rendering: Tab 2 (Interaktiver TradingView Lightweight Chart)
+  // Rendering: Tab 2 (Interaktiver Chart + Freie Suche + TradingView Embed)
   // ---------------------------------------------------------------------------
   function populateChartSelect() {
     const sel = document.getElementById("chart-select");
     if (!sel || !state.latest) return;
-    const withChart = (state.latest.setups || []).filter((s) => s.has_chart);
-    const list = withChart.length ? withChart : state.latest.setups || [];
-    sel.innerHTML = list
-      .map((s) => `<option value="${esc(s.symbol)}">${esc(s.symbol)} — ${esc(s.name)} (Score ${s.score} · ${esc(s.setup_type)})</option>`)
-      .join("");
-    if (!state.selectedSymbol && list.length) {
-      state.selectedSymbol = list[0].symbol;
+    const catalog = getChartCatalog();
+    const setupItems = catalog.filter((c) => c.has_setup);
+    const favOnlyItems = catalog.filter((c) => !c.has_setup);
+
+    let html = "";
+    if (setupItems.length) {
+      html += `<optgroup label="🔥 Aktive Setups (${setupItems.length})">` +
+        setupItems
+          .map((c) => `<option value="${esc(c.symbol)}">${esc(c.symbol)} — ${esc(c.name)} (Score ${c.score} · ${esc(c.setup_type)})</option>`)
+          .join("") +
+        `</optgroup>`;
     }
-    if (state.selectedSymbol && list.some((s) => s.symbol === state.selectedSymbol)) {
+    if (favOnlyItems.length) {
+      html += `<optgroup label="⭐ Weitere Favoriten (${favOnlyItems.length})">` +
+        favOnlyItems
+          .map((c) => `<option value="${esc(c.symbol)}">${esc(c.symbol)} — ${esc(c.name)}${c.has_chart ? " (Favorit)" : " (TradingView)"}</option>`)
+          .join("") +
+        `</optgroup>`;
+    }
+    sel.innerHTML = html;
+
+    if (!state.selectedSymbol && catalog.length) {
+      state.selectedSymbol = catalog[0].symbol;
+    }
+    if (!state.customTvQuery && state.selectedSymbol && catalog.some((c) => c.symbol === state.selectedSymbol)) {
       sel.value = state.selectedSymbol;
     }
   }
 
+  function findCatalogMatches(rawQuery) {
+    const q = normText(rawQuery);
+    if (!q) return [];
+    const catalog = getChartCatalog();
+    const scored = [];
+    for (const item of catalog) {
+      const symN = normText(item.symbol);
+      const nameN = normText(item.name);
+      const aliasesN = getItemAliases(item).map(normText);
+      const secN = normText(item.sector || "");
+      let rank = 0;
+      if (symN === q) rank = 100;
+      else if (aliasesN.some((a) => a === q)) rank = 95;
+      else if (symN.startsWith(q)) rank = 85;
+      else if (aliasesN.some((a) => a.startsWith(q))) rank = 80;
+      else if (nameN.startsWith(q)) rank = 75;
+      else if (aliasesN.some((a) => a.includes(q))) rank = 65;
+      else if (nameN.includes(q) || symN.includes(q)) rank = 55;
+      else if (secN.includes(q)) rank = 35;
+      if (rank > 0) {
+        if (item.has_chart) rank += 4;
+        if (item.has_setup) rank += 2;
+        scored.push({ item, rank });
+      }
+    }
+    scored.sort((a, b) => b.rank - a.rank || (b.item.score || 0) - (a.item.score || 0));
+    return scored.slice(0, 8).map((x) => x.item);
+  }
+
+  function hideChartSuggestions() {
+    const box = document.getElementById("chart-suggestions");
+    if (box) {
+      box.hidden = true;
+      box.innerHTML = "";
+    }
+  }
+
+  function renderChartSuggestions(rawQuery) {
+    const box = document.getElementById("chart-suggestions");
+    if (!box) return;
+    const trimmed = String(rawQuery || "").trim();
+    if (!trimmed) {
+      hideChartSuggestions();
+      return;
+    }
+    const matches = findCatalogMatches(trimmed);
+    const tvSym = toTradingViewSymbol(trimmed);
+    const localRows = matches
+      .map((m) => {
+        const badge = m.has_setup
+          ? `<span class="pill pill-blue">Score ${m.score}</span>`
+          : m.has_chart
+            ? `<span class="pill pill-amber">⭐ Favorit</span>`
+            : `<span class="pill pill-slate">TradingView</span>`;
+        const priceTxt = m.price_eur !== null && m.price_eur !== undefined ? `<span class="mono" style="font-size:12px;color:#475569;">${fmtEur(m.price_eur)}</span>` : "";
+        return `
+          <button type="button" class="chart-suggestion-item" data-pick-symbol="${esc(m.symbol)}">
+            <span class="chart-suggestion-main">
+              <span class="chart-suggestion-sym">${esc(m.symbol)}</span>
+              <span class="chart-suggestion-name">${esc(m.name)}</span>
+              ${badge}
+            </span>
+            ${priceTxt}
+          </button>
+        `;
+      })
+      .join("");
+
+    const tvRow = `
+      <button type="button" class="chart-suggestion-item chart-suggestion-tv" data-pick-tv="${esc(trimmed)}">
+        <span class="chart-suggestion-main">
+          <span class="chart-suggestion-sym">🌍 ${esc(tvSym)}</span>
+          <span class="chart-suggestion-name">Direkt als TradingView-Live-Chart einbetten</span>
+        </span>
+        <span class="pill pill-slate">Weltweit ↗</span>
+      </button>
+    `;
+
+    box.innerHTML = localRows + tvRow;
+    box.hidden = false;
+  }
+
+  function submitChartSearch(rawQuery) {
+    const trimmed = String(rawQuery || "").trim();
+    if (!trimmed) return;
+    hideChartSuggestions();
+    const matches = findCatalogMatches(trimmed);
+    if (matches.length) {
+      const top = matches[0];
+      const qN = normText(trimmed);
+      const exactOrGood =
+        normText(top.symbol) === qN ||
+        normText(top.symbol).startsWith(qN) ||
+        normText(top.name).includes(qN) ||
+        getItemAliases(top).some((a) => normText(a).includes(qN));
+      if (exactOrGood) {
+        openChartFor(top.symbol);
+        return;
+      }
+    }
+    openTradingViewEmbed(trimmed);
+  }
+
   function openChartFor(symbol) {
+    state.customTvQuery = null;
     state.selectedSymbol = symbol;
+    hideChartSuggestions();
     switchTab("chart");
     const sel = document.getElementById("chart-select");
     if (sel) sel.value = symbol;
     renderChartTab();
   }
 
-  function renderChartTab() {
-    if (!state.latest) return;
-    populateChartSelect();
-    const sym = state.selectedSymbol || (document.getElementById("chart-select") || {}).value;
-    const setup = (state.latest.setups || []).find((s) => s.symbol === sym);
-    const sumEl = document.getElementById("chart-summary");
-    const tvLink = document.getElementById("chart-tv-link");
-    const starBtn = document.getElementById("chart-star-btn");
-    const chartEl = document.getElementById("lw-chart");
+  function openTradingViewEmbed(rawQuery, catalogItem = null) {
+    const raw = String(rawQuery || "").trim();
+    if (!raw) return;
+    const tvSymbol = catalogItem && catalogItem.tv_symbol ? catalogItem.tv_symbol : toTradingViewSymbol(raw);
+    state.customTvQuery = {
+      raw: raw.toUpperCase(),
+      symbol: catalogItem ? catalogItem.symbol : raw.toUpperCase(),
+      name: catalogItem ? catalogItem.name : raw.toUpperCase(),
+      tvSymbol,
+      tvUrl: catalogItem && catalogItem.tv_url ? catalogItem.tv_url : toTradingViewUrl(tvSymbol),
+      isFavorite: Boolean(catalogItem && catalogItem.is_favorite),
+    };
+    hideChartSuggestions();
+    switchTab("chart");
+    renderChartTab();
+  }
 
-    if (!setup) {
-      if (sumEl) sumEl.innerHTML = `<div class="empty-state">Wähle eine Aktie aus der Setup-Liste aus.</div>`;
-      return;
-    }
-
-    if (tvLink) tvLink.href = setup.tv_url || "https://www.tradingview.com";
-    if (starBtn) {
-      const st = state.watchlist.has(sym);
-      starBtn.textContent = st ? "★ Auf Merkliste" : "☆ Merkliste";
-      starBtn.classList.toggle("starred", st);
-    }
-
-    const chartData = state.charts ? state.charts[sym] : null;
-    const gapTxt = chartData && chartData.open_gaps && chartData.open_gaps.length
-      ? chartData.open_gaps.map((g) => `${g.type === "up" ? "Up" : "Down"}-Gap (${fmtEur(g.low)} – ${fmtEur(g.high)})`).join(", ")
-      : "Keine offenen Gaps im 120T-Fenster";
-    const earnTxt = setup.earnings_days !== null && setup.earnings_days !== undefined
-      ? `<span class="pill ${setup.earnings_days <= 14 ? "pill-red" : "pill-slate"}">📅 Earnings: ${esc(setup.earnings_date)} (in ${setup.earnings_days} T.)</span>`
-      : "";
-
-    if (sumEl) {
-      sumEl.innerHTML = `
-        <div class="setup-head">
-          <div>
-            <div class="setup-sym-row">
-              <span style="font-size:17px;font-weight:800;">${esc(setup.symbol)} – ${esc(setup.name)}</span>
-              <span class="pill pill-blue">Score ${setup.score}</span>
-              ${earnTxt}
-            </div>
-            <div style="font-size:12.5px;color:#475569;margin-top:3px;">
-              ${setup.focus_signals && setup.focus_signals.length ? `<b>Fokuszone:</b> ${esc(setup.focus_signals.join(" · "))}` : esc(setup.setup_type)}
-              · <b>Gaps:</b> ${esc(gapTxt)}
-            </div>
-          </div>
-        </div>
-        <div class="trade-plan-strip mono">
-          <div class="tp-cell"><div class="tp-lbl">Aktuell</div><div class="tp-val">${fmtEur(setup.price_eur)}</div></div>
-          <div class="tp-cell"><div class="tp-lbl">Stop (-${setup.risk_pct}%)</div><div class="tp-val stop">${fmtEur(setup.stop_eur)}</div></div>
-          <div class="tp-cell"><div class="tp-lbl">Ziel 1 / Ziel 2</div><div class="tp-val target">${fmtEur(setup.target1_eur)} / ${fmtEur(setup.target2_eur)}</div></div>
-          <div class="tp-cell"><div class="tp-lbl">CRV</div><div class="tp-val crv-good">${String(setup.crv).replace(".", ",")} : 1</div></div>
-        </div>
-      `;
-    }
-
-    if (!chartEl) return;
-    if (!chartData) {
-      chartEl.innerHTML = `<div class="empty-state">⏳ Lade Chart-Daten für ${esc(sym)}… (oder öffne direkt in TradingView ↗)</div>`;
-      return;
-    }
-    if (typeof window.LightweightCharts === "undefined") {
-      chartEl.innerHTML = `<div class="empty-state">Chart-Bibliothek wird geladen… Nutze sonst den TradingView-Link oben.</div>`;
-      return;
-    }
-
+  function destroyLocalChart() {
     if (state.lwChart) {
       state.lwChart.remove();
       state.lwChart = null;
@@ -433,6 +633,195 @@
       state.resizeObserver.disconnect();
       state.resizeObserver = null;
     }
+  }
+
+  function sanitizeLinePts(pts) {
+    if (!Array.isArray(pts)) return [];
+    const byT = new Map();
+    for (const p of pts) {
+      if (p && p.t && p.v !== null && p.v !== undefined && !Number.isNaN(Number(p.v))) {
+        byT.set(String(p.t), Number(p.v));
+      }
+    }
+    return [...byT.entries()]
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map(([time, value]) => ({ time, value }));
+  }
+
+  function renderTradingViewEmbedView(tvInfo) {
+    const sumEl = document.getElementById("chart-summary");
+    const tvLink = document.getElementById("chart-tv-link");
+    const starBtn = document.getElementById("chart-star-btn");
+    const layersEl = document.getElementById("chart-layers");
+    const legendEl = document.getElementById("chart-legend");
+    const chartEl = document.getElementById("lw-chart");
+
+    destroyLocalChart();
+    if (layersEl) layersEl.style.display = "none";
+    if (legendEl) legendEl.style.display = "none";
+    if (tvLink) tvLink.href = tvInfo.tvUrl || toTradingViewUrl(tvInfo.tvSymbol);
+    if (starBtn) {
+      const st = state.watchlist.has(tvInfo.symbol);
+      starBtn.textContent = st ? "★ Auf Merkliste" : "☆ Merkliste";
+      starBtn.classList.toggle("starred", st);
+    }
+
+    if (sumEl) {
+      const titleTxt = tvInfo.name && tvInfo.name !== tvInfo.symbol
+        ? `${esc(tvInfo.symbol)} – ${esc(tvInfo.name)}`
+        : esc(tvInfo.tvSymbol);
+      sumEl.innerHTML = `
+        <div class="setup-head">
+          <div>
+            <div class="setup-sym-row">
+              <span style="font-size:17px;font-weight:800;">🌍 ${titleTxt}</span>
+              <span class="pill pill-blue">TradingView Live-Chart</span>
+              ${tvInfo.isFavorite ? `<span class="pill pill-amber">⭐ Favorit</span>` : ""}
+            </div>
+            <div style="font-size:12.5px;color:#475569;margin-top:3px;">
+              Direkt eingebetteter TradingView-Chart für <b>${esc(tvInfo.tvSymbol)}</b> (beliebiger Ticker weltweit · Zeitrahmen, Indikatoren &amp; Symbol direkt im Chart anpassbar).
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (!chartEl) return;
+    const embedUrl =
+      `https://s.tradingview.com/widgetembed/?frameElementId=tv_embed_chart` +
+      `&symbol=${encodeURIComponent(tvInfo.tvSymbol)}` +
+      `&interval=D&hidesidetoolbar=0&symboledit=1&saveimage=0` +
+      `&toolbarbg=f1f3f6&studies=MASimple%40tv-basicstudies` +
+      `&theme=light&style=1&timezone=Europe%2FBerlin&withdateranges=1&locale=de_DE`;
+
+    chartEl.innerHTML = `<iframe class="tv-embed-frame" src="${esc(embedUrl)}" title="TradingView Chart ${esc(tvInfo.tvSymbol)}" loading="lazy" allowtransparency="true" allowfullscreen></iframe>`;
+  }
+
+  function renderChartTab() {
+    if (!state.latest) return;
+    populateChartSelect();
+
+    if (state.customTvQuery) {
+      renderTradingViewEmbedView(state.customTvQuery);
+      return;
+    }
+
+    const catalog = getChartCatalog();
+    const sym = state.selectedSymbol || (document.getElementById("chart-select") || {}).value;
+    const item = catalog.find((c) => c.symbol === sym) || (state.latest.setups || []).find((s) => s.symbol === sym);
+    const sumEl = document.getElementById("chart-summary");
+    const tvLink = document.getElementById("chart-tv-link");
+    const starBtn = document.getElementById("chart-star-btn");
+    const layersEl = document.getElementById("chart-layers");
+    const legendEl = document.getElementById("chart-legend");
+    const chartEl = document.getElementById("lw-chart");
+
+    if (!item) {
+      if (sumEl) sumEl.innerHTML = `<div class="empty-state">Wähle eine Aktie aus der Liste oder suche oben nach einem beliebigen Ticker.</div>`;
+      return;
+    }
+
+    // Falls Katalog-Eintrag keinen lokalen Chart hat -> direkt TradingView Embed anzeigen
+    if (item.has_chart === false && (!state.charts || !state.charts[sym])) {
+      renderTradingViewEmbedView({
+        raw: sym,
+        symbol: item.symbol,
+        name: item.name,
+        tvSymbol: item.tv_symbol || toTradingViewSymbol(item.symbol),
+        tvUrl: item.tv_url || toTradingViewUrl(item.symbol),
+        isFavorite: Boolean(item.is_favorite),
+      });
+      return;
+    }
+
+    if (layersEl) layersEl.style.display = "";
+    if (legendEl) legendEl.style.display = "";
+    if (tvLink) tvLink.href = item.tv_url || toTradingViewUrl(item.symbol);
+    if (starBtn) {
+      const st = state.watchlist.has(sym);
+      starBtn.textContent = st ? "★ Auf Merkliste" : "☆ Merkliste";
+      starBtn.classList.toggle("starred", st);
+    }
+
+    const chartData = state.charts ? state.charts[sym] : null;
+    const patterns = (chartData && Array.isArray(chartData.patterns) && chartData.patterns.length)
+      ? chartData.patterns
+      : (Array.isArray(item.patterns) ? item.patterns : []);
+
+    const gapTxt = chartData && chartData.open_gaps && chartData.open_gaps.length
+      ? chartData.open_gaps.map((g) => `${g.type === "up" ? "Up" : "Down"}-Gap (${fmtEur(g.low)} – ${fmtEur(g.high)})`).join(", ")
+      : "Keine offenen Gaps im 120T-Fenster";
+    const earnTxt = item.earnings_days !== null && item.earnings_days !== undefined
+      ? `<span class="pill ${item.earnings_days <= 14 ? "pill-red" : "pill-slate"}">📅 Earnings: ${esc(item.earnings_date)} (in ${item.earnings_days} T.)</span>`
+      : "";
+    const statusBadge = item.has_setup !== false && item.score !== null && item.score !== undefined
+      ? `<span class="pill pill-blue">Score ${item.score}</span>`
+      : `<span class="pill pill-amber">⭐ Favorit (kein aktives Signal)</span>`;
+    const patBadges = patterns
+      .map((p) => `<span class="pill pill-cyan">🔷 ${esc(p.label)} (${esc(p.status)}) · Nackenlinie ${fmtEur(p.neckline_eur)}</span>`)
+      .join("");
+
+    const detailParts = [];
+    if (item.focus_signals && item.focus_signals.length) {
+      detailParts.push(`<b>Fokuszone:</b> ${esc(item.focus_signals.join(" · "))}`);
+    } else if (item.has_setup !== false) {
+      detailParts.push(esc(item.setup_type || "Setup"));
+    } else {
+      const smaTxt = item.dist_sma200 !== null && item.dist_sma200 !== undefined ? `SMA 200: ${fmtPct(item.dist_sma200)}` : "Favoriten-Chart";
+      const rsiTxt = item.rsi14 !== null && item.rsi14 !== undefined ? ` · RSI ${item.rsi14}` : "";
+      detailParts.push(`${smaTxt}${rsiTxt}`);
+    }
+    detailParts.push(`<b>Gaps:</b> ${esc(gapTxt)}`);
+
+    if (sumEl) {
+      const stopLbl = item.has_setup !== false ? `Stop (-${item.risk_pct}%)` : `Orient.-Stop (-${item.risk_pct}%)`;
+      const targetLbl = item.has_setup !== false ? "Ziel 1 / Ziel 2" : "Orient.-Ziel 1 / 2";
+      sumEl.innerHTML = `
+        <div class="setup-head">
+          <div>
+            <div class="setup-sym-row">
+              <span style="font-size:17px;font-weight:800;">${esc(item.symbol)} – ${esc(item.name)}</span>
+              ${statusBadge}
+              ${patBadges}
+              ${earnTxt}
+            </div>
+            <div style="font-size:12.5px;color:#475569;margin-top:3px;">
+              ${detailParts.join(" · ")}
+            </div>
+          </div>
+        </div>
+        <div class="trade-plan-strip mono">
+          <div class="tp-cell"><div class="tp-lbl">Aktuell</div><div class="tp-val">${fmtEur(item.price_eur)}</div></div>
+          <div class="tp-cell"><div class="tp-lbl">${stopLbl}</div><div class="tp-val stop">${fmtEur(item.stop_eur)}</div></div>
+          <div class="tp-cell"><div class="tp-lbl">${targetLbl}</div><div class="tp-val target">${fmtEur(item.target1_eur)} / ${fmtEur(item.target2_eur)}</div></div>
+          <div class="tp-cell"><div class="tp-lbl">CRV</div><div class="tp-val crv-good">${item.crv !== null && item.crv !== undefined ? `${String(item.crv).replace(".", ",")} : 1` : "–"}</div></div>
+        </div>
+      `;
+    }
+
+    if (!chartEl) return;
+    if (!chartData) {
+      if (state.charts) {
+        // charts.json wurde schon geladen, Symbol fehlt darin -> nahtloser TradingView-Embed Fallback
+        renderTradingViewEmbedView({
+          raw: sym,
+          symbol: item.symbol,
+          name: item.name,
+          tvSymbol: item.tv_symbol || toTradingViewSymbol(item.symbol),
+          tvUrl: item.tv_url || toTradingViewUrl(item.symbol),
+          isFavorite: Boolean(item.is_favorite),
+        });
+        return;
+      }
+      chartEl.innerHTML = `<div class="empty-state">⏳ Lade Chart-Daten für ${esc(sym)}… (oder öffne direkt in TradingView ↗)</div>`;
+      return;
+    }
+    if (typeof window.LightweightCharts === "undefined") {
+      chartEl.innerHTML = `<div class="empty-state">Chart-Bibliothek wird geladen… Nutze sonst den TradingView-Link oben.</div>`;
+      return;
+    }
+
+    destroyLocalChart();
     chartEl.innerHTML = "";
 
     const LW = window.LightweightCharts;
@@ -486,15 +875,15 @@
     if (state.layers.mas) {
       if (chartData.sma200 && chartData.sma200.length) {
         const s200 = chart.addLineSeries({ color: "#1d4ed8", lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
-        s200.setData(chartData.sma200.map((p) => ({ time: p.t, value: p.v })));
+        s200.setData(sanitizeLinePts(chartData.sma200));
       }
       if (chartData.ema50d && chartData.ema50d.length) {
         const e50d = chart.addLineSeries({ color: "#0ea5e9", lineWidth: 1.6, priceLineVisible: false, lastValueVisible: false });
-        e50d.setData(chartData.ema50d.map((p) => ({ time: p.t, value: p.v })));
+        e50d.setData(sanitizeLinePts(chartData.ema50d));
       }
       if (chartData.ema50w && chartData.ema50w.length) {
         const e50w = chart.addLineSeries({ color: "#7c3aed", lineWidth: 2, lineStyle: LW.LineStyle.Dotted, priceLineVisible: false, lastValueVisible: false });
-        e50w.setData(chartData.ema50w.map((p) => ({ time: p.t, value: p.v })));
+        e50w.setData(sanitizeLinePts(chartData.ema50w));
       }
     }
 
@@ -555,10 +944,64 @@
     // 7. Linear Regression Trend Channel
     if (state.layers.channel && chartData.channel) {
       const ch = chartData.channel;
-      const upCh = chart.addLineSeries({ color: "rgba(71, 85, 105, 0.7)", lineWidth: 1, lineStyle: LW.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false });
-      upCh.setData([{ time: ch.start_date, value: ch.upper_start }, { time: ch.end_date, value: ch.upper_end }]);
-      const loCh = chart.addLineSeries({ color: "rgba(71, 85, 105, 0.7)", lineWidth: 1, lineStyle: LW.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false });
-      loCh.setData([{ time: ch.start_date, value: ch.lower_start }, { time: ch.end_date, value: ch.lower_end }]);
+      const upPts = sanitizeLinePts([{ t: ch.start_date, v: ch.upper_start }, { t: ch.end_date, v: ch.upper_end }]);
+      const loPts = sanitizeLinePts([{ t: ch.start_date, v: ch.lower_start }, { t: ch.end_date, v: ch.lower_end }]);
+      if (upPts.length >= 2) {
+        const upCh = chart.addLineSeries({ color: "rgba(71, 85, 105, 0.7)", lineWidth: 1, lineStyle: LW.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false });
+        upCh.setData(upPts);
+      }
+      if (loPts.length >= 2) {
+        const loCh = chart.addLineSeries({ color: "rgba(71, 85, 105, 0.7)", lineWidth: 1, lineStyle: LW.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false });
+        loCh.setData(loPts);
+      }
+    }
+
+    // 8. Bullische Chartformationen (Nackenlinie & Kontur)
+    if (state.layers.patterns && Array.isArray(chartData.patterns) && chartData.patterns.length) {
+      chartData.patterns.forEach((p) => {
+        const contPts = sanitizeLinePts(p.contour);
+        if (contPts.length >= 2) {
+          const contLine = chart.addLineSeries({
+            color: "#06b6d4",
+            lineWidth: 2,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          contLine.setData(contPts);
+        }
+        const neckPts = sanitizeLinePts(p.neckline);
+        if (neckPts.length >= 2) {
+          const neckLine = chart.addLineSeries({
+            color: "#0e7490",
+            lineWidth: 2,
+            lineStyle: LW.LineStyle.Dashed,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          neckLine.setData(neckPts);
+        }
+        const loPts = sanitizeLinePts(p.lower_line);
+        if (loPts.length >= 2) {
+          const flLo = chart.addLineSeries({
+            color: "#0e7490",
+            lineWidth: 1.5,
+            lineStyle: LW.LineStyle.Dashed,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          flLo.setData(loPts);
+        }
+        if (p.neckline_eur) {
+          candleSeries.createPriceLine({
+            price: p.neckline_eur,
+            color: "#0e7490",
+            lineWidth: 1,
+            lineStyle: LW.LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: p.code === "bull_flag" ? "Flagge" : "Nackenlinie",
+          });
+        }
+      });
     }
 
     chart.timeScale().fitContent();
@@ -838,9 +1281,61 @@
       });
     }
 
+    const chartSearch = document.getElementById("chart-search");
+    const chartSearchGo = document.getElementById("chart-search-go");
+    const chartSug = document.getElementById("chart-suggestions");
+
+    if (chartSearch) {
+      chartSearch.addEventListener("input", (e) => {
+        renderChartSuggestions(e.target.value);
+      });
+      chartSearch.addEventListener("focus", (e) => {
+        if (e.target.value.trim()) renderChartSuggestions(e.target.value);
+      });
+      chartSearch.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submitChartSearch(chartSearch.value);
+        } else if (e.key === "Escape") {
+          hideChartSuggestions();
+        }
+      });
+    }
+
+    if (chartSearchGo && chartSearch) {
+      chartSearchGo.addEventListener("click", () => {
+        submitChartSearch(chartSearch.value);
+      });
+    }
+
+    if (chartSug) {
+      chartSug.addEventListener("click", (e) => {
+        const symBtn = e.target.closest("[data-pick-symbol]");
+        if (symBtn) {
+          const sym = symBtn.dataset.pickSymbol;
+          if (chartSearch) chartSearch.value = sym;
+          openChartFor(sym);
+          return;
+        }
+        const tvBtn = e.target.closest("[data-pick-tv]");
+        if (tvBtn) {
+          const raw = tvBtn.dataset.pickTv;
+          if (chartSearch) chartSearch.value = raw;
+          openTradingViewEmbed(raw);
+        }
+      });
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".chart-search-wrap")) {
+        hideChartSuggestions();
+      }
+    });
+
     const chartSel = document.getElementById("chart-select");
     if (chartSel) {
       chartSel.addEventListener("change", (e) => {
+        state.customTvQuery = null;
         state.selectedSymbol = e.target.value;
         renderChartTab();
       });
@@ -849,7 +1344,7 @@
     const chartStar = document.getElementById("chart-star-btn");
     if (chartStar) {
       chartStar.addEventListener("click", () => {
-        const sym = state.selectedSymbol;
+        const sym = state.customTvQuery ? state.customTvQuery.symbol : state.selectedSymbol;
         if (!sym) return;
         if (state.watchlist.has(sym)) state.watchlist.delete(sym);
         else state.watchlist.add(sym);

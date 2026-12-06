@@ -273,6 +273,7 @@ html, body {
 .pill-red { background: var(--red-soft); color: var(--red); }
 .pill-amber { background: var(--amber-soft); color: var(--amber); }
 .pill-blue { background: var(--accent-soft); color: var(--accent); }
+.pill-cyan { background: #ecfeff; color: #0e7490; border: 1px solid #a5f3fc; }
 .pill-slate { background: #f1f5f9; color: var(--ink-secondary); }
 
 /* Collapsible Guides */
@@ -596,6 +597,80 @@ details.guide-box[open] summary::after { transform: rotate(180deg); }
 }
 
 /* Chart Tab */
+.chart-search-wrap {
+  position: relative;
+  margin-bottom: 8px;
+}
+
+.chart-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.chart-suggestions {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  z-index: 60;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.chart-suggestion-item {
+  width: 100%;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid #f1f5f9;
+  padding: 9px 12px;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.chart-suggestion-item:last-child {
+  border-bottom: none;
+}
+
+.chart-suggestion-item:hover {
+  background: var(--surface-muted);
+}
+
+.chart-suggestion-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.chart-suggestion-sym {
+  font-weight: 700;
+  color: var(--ink);
+  font-size: 13.5px;
+}
+
+.chart-suggestion-name {
+  color: var(--ink-secondary);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-suggestion-tv {
+  background: #f8fafc;
+}
+
 .chart-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -658,6 +733,14 @@ details.guide-box[open] summary::after { transform: rotate(180deg); }
 #lw-chart {
   width: 100%;
   height: 430px;
+}
+
+.tv-embed-frame {
+  width: 100%;
+  height: 100%;
+  min-height: 430px;
+  border: none;
+  display: block;
 }
 
 .chart-legend-bar {

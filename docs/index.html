@@ -62,10 +62,10 @@
 
       <div class="controls-bar">
         <div class="search-row">
-          <input id="setup-search" class="input-field" type="search" placeholder="Aktie, Symbol oder Sektor suchen (z.B. SAP, Toyota, 2318.HK)…" />
+          <input id="setup-search" class="input-field" type="search" placeholder="Aktie, Symbol oder Sektor suchen (z.B. Google, Protektor, SAP, 2318.HK)…" />
           <select id="index-filter" class="select-field" aria-label="Universum filtern">
             <option value="all">Alle Märkte</option>
-            <option value="Favorit">Nur Favoriten (89)</option>
+            <option value="Favorit">Nur Favoriten (102)</option>
             <option value="S&P 500">S&amp;P 500</option>
             <option value="DAX 40">DAX 40</option>
             <option value="CAC 40">CAC 40</option>
@@ -77,6 +77,7 @@
           <button type="button" class="chip" data-filter="watchlist">★ Merkliste (<span id="wl-count">0</span>)</button>
           <button type="button" class="chip" data-filter="multi">🔥 Mehrfach</button>
           <button type="button" class="chip" data-filter="focus">📐 Fokuszone</button>
+          <button type="button" class="chip" data-filter="pattern">🔷 Formationen</button>
           <button type="button" class="chip" data-filter="sma200">🎯 200 SMA</button>
           <button type="button" class="chip" data-filter="bollinger">💥 Squeeze</button>
           <button type="button" class="chip" data-filter="trend">📈 Trend</button>
@@ -91,15 +92,23 @@
     <!-- TAB 2: INTERAKTIVER CHART -->
     <section id="tab-chart" class="tab-panel">
       <details class="guide-box">
-        <summary>📖 Chart-Anleitung: Linien, Fokuszonen &amp; Bedienung</summary>
+        <summary>📖 Chart-Anleitung: Freie Suche, Formationen, Linien &amp; TradingView</summary>
         <div class="guide-body">
           <ul>
-            <li><b>Zoomen &amp; Verschieben:</b> Auf iPad &amp; Android einfach mit zwei Fingern zoomen, ziehen oder gedrückt halten für exakte Tageswerte in €.</li>
-            <li><b>Gleitende Durchschnitte:</b> <b>Dunkelblau</b> = SMA 200 (Tag) · <b>Hellblau</b> = EMA 50 (Tag) · <b>Lila gestrichelt</b> = EMA 50 (Woche).</li>
+            <li><b>Jede Aktie sofort prüfen:</b> Alle <b>102 Favoriten</b> (auch ohne Scanner-Signal, z.B. <i>Google</i> oder <i>Protektor</i>) sind direkt lokal im Chart-Katalog. Für jeden anderen Ticker weltweit (z.B. <code>RHM.DE</code>, <code>NFLX</code>, <code>PLTR</code>) öffnet das Suchfeld direkt den interaktiven <b>TradingView-Live-Chart</b>.</li>
+            <li><b>Gleitende Durchschnitte &amp; Formationen:</b> <b>Dunkelblau</b> = SMA 200 (Tag) · <b>Hellblau</b> = EMA 50 (Tag) · <b>Lila gestrichelt</b> = EMA 50 (Woche) · <b>Türkis</b> = Bullische Formation (Doppelboden W, Bullenflagge, Inverse SKS) inkl. Nackenlinie &amp; Kontur.</li>
             <li><b>Trade-Marken &amp; Fibo:</b> <b>Rot</b> = Orientierungs-Stop · <b>Grün</b> = Ziel 1 · <b>Gold (61,8 %)</b> = wichtigste Swing-Pullback-Zone · gestrichelter Rahmen = 60-Tage-Trendkanal.</li>
           </ul>
         </div>
       </details>
+
+      <div class="chart-search-wrap">
+        <div class="chart-search-row">
+          <input id="chart-search" class="input-field" type="search" placeholder="Aktie suchen (Name oder Ticker, z.B. Google, Protektor, Aviva, RHM.DE, NFLX)…" autocomplete="off" />
+          <button type="button" id="chart-search-go" class="btn-primary">Laden</button>
+        </div>
+        <div id="chart-suggestions" class="chart-suggestions" hidden></div>
+      </div>
 
       <div class="chart-toolbar">
         <select id="chart-select" class="select-field" aria-label="Aktie für Chart wählen"></select>
@@ -108,6 +117,7 @@
       </div>
 
       <div id="chart-layers" class="layer-toggles">
+        <button type="button" class="chip active" data-layer="patterns">🔷 Formationen</button>
         <button type="button" class="chip active" data-layer="fibo">Auto-Fibo</button>
         <button type="button" class="chip active" data-layer="mas">SMA 200 &amp; EMA 50</button>
         <button type="button" class="chip active" data-layer="trade">Stop &amp; Ziel</button>
@@ -119,7 +129,8 @@
 
       <div class="chart-canvas-wrap">
         <div id="lw-chart"></div>
-        <div class="chart-legend-bar">
+        <div id="chart-legend" class="chart-legend-bar">
+          <span><span class="leg-dot" style="background:#0891b2"></span>Formation / Nackenlinie</span>
           <span><span class="leg-dot" style="background:#1d4ed8"></span>SMA 200 (Tag)</span>
           <span><span class="leg-dot" style="background:#0ea5e9"></span>EMA 50 (Tag)</span>
           <span><span class="leg-dot" style="background:#7c3aed"></span>EMA 50 (Woche)</span>
