@@ -27,6 +27,11 @@ import pandas as pd
 import requests
 import yfinance as yf
 
+try:
+    from market_pulse import fetch_market_pulse, generate_demo_market_pulse
+except ImportError:
+    from scanner.market_pulse import fetch_market_pulse, generate_demo_market_pulse
+
 warnings.filterwarnings("ignore")
 os.environ["PYTHONWARNINGS"] = "ignore"
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
@@ -2179,6 +2184,7 @@ def generate_demo_data() -> tuple[dict, dict]:
         "chart_catalog": chart_catalog,
         "sectors": sectors_obj,
         "macro": macro_obj,
+        "market_pulse": generate_demo_market_pulse(),
     }
     return latest, charts
 
@@ -2189,6 +2195,9 @@ def main():
     args = parser.parse_args()
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    latest_path = DATA_DIR / "latest.json"
+    charts_path = DATA_DIR / "charts.json"
+
     if args.demo:
         print("Erzeuge Demo-Datensatz...")
         latest, charts = generate_demo_data()
@@ -2197,14 +2206,25 @@ def main():
         tickers, membership, names, sectors = fetch_universe()
         print(f"   -> {len(tickers)} eindeutige Ticker erfasst.")
 
-        print("2. Lade Wechselkurse (EUR inkl. GBp/100), Sektoren (27) & US-Makro (FRED/VIX/Fear&Greed/^IRX)...")
-        with ThreadPoolExecutor(max_workers=3) as ex:
+        print("2. Lade Wechselkurse (EUR inkl. GBp/100), Sektoren (27), US-Makro & S&P 500 IBD Market Pulse...")
+        with ThreadPoolExecutor(max_workers=4) as ex:
             f_fx = ex.submit(fetch_fx_rates)
             f_sec = ex.submit(fetch_sectors)
             f_mac = ex.submit(fetch_macro)
+            f_mp = ex.submit(fetch_market_pulse)
             fx_rates = f_fx.result()
             sectors_obj = f_sec.result()
             macro_obj = f_mac.result()
+            market_pulse_obj = f_mp.result()
+
+        if market_pulse_obj is None and latest_path.exists():
+            try:
+                prev_latest = json.loads(latest_path.read_text(encoding="utf-8"))
+                market_pulse_obj = prev_latest.get("market_pulse")
+                if market_pulse_obj:
+                    print("   -> Verwende vorhandenen IBD Market Pulse aus letzter latest.json als Fallback.")
+            except Exception:
+                pass
 
         print("3. Lade historische 2J-Tagesdaten in Chunks...")
         daily_map = download_daily_chunked(tickers, chunk_size=120)
@@ -2234,10 +2254,9 @@ def main():
             "chart_catalog": chart_catalog,
             "sectors": sectors_obj,
             "macro": macro_obj,
+            "market_pulse": market_pulse_obj,
         }
 
-    latest_path = DATA_DIR / "latest.json"
-    charts_path = DATA_DIR / "charts.json"
     latest_path.write_text(json.dumps(latest, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     charts_path.write_text(json.dumps(charts, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"✅ Fertig: {latest_path.name} ({latest_path.stat().st_size:,} B), {charts_path.name} ({charts_path.stat().st_size:,} B)")

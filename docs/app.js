@@ -17,6 +17,10 @@
     watchlist: loadWatchlist(),
     lwChart: null,
     resizeObserver: null,
+    mpRangeDays: 252,
+    mpShow: { ema21: true, sma50: true, sma200: true, regimes: true, signals: true },
+    mpHoverIndex: null,
+    mpChartGeometry: null,
   };
 
   const SCANNER_LABELS = {
@@ -298,10 +302,66 @@
       extraBits.push(`USD (DXY): <b>${fmtPct(sec.dxy.chg_1d)}</b> (1T) / <b>${fmtPct(sec.dxy.chg_1w)}</b> (1W)`);
     }
 
+    const mpWrap = state.latest.market_pulse;
+    let pulseBannerHtml = "";
+    if (mpWrap && mpWrap.market_pulse) {
+      const mp = mpWrap.market_pulse;
+      const distCount = (mpWrap.distribution_days || {}).active_count ?? 0;
+      const ma = mpWrap.moving_averages || {};
+      const spLatest = mpWrap.latest || {};
+      const light = mp.traffic_light || "yellow";
+      const distPillCls = distCount >= 5 ? "pill-red" : distCount >= 3 ? "pill-amber" : "pill-green";
+      const maPill = (lbl, obj) => {
+        if (!obj || obj.above === null || obj.above === undefined) return "";
+        return `<span class="pill ${obj.above ? "pill-green" : "pill-red"}">${obj.above ? "✓" : "✕"} ${lbl}</span>`;
+      };
+      const rally = (mpWrap.rally_and_ftd || {}).current_rally || {};
+      const rallyPill = rally.in_correction && rally.attempt_active
+        ? `<span class="pill pill-amber">Rallye-Tag ${rally.rally_day}${rally.ftd_window_open ? " · FTD-Fenster offen" : ""}</span>`
+        : "";
+      const spCloseTxt = spLatest.close != null
+        ? `S&amp;P 500: <b>${Number(spLatest.close).toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b> (${fmtPct(spLatest.pct_change, 2)})`
+        : "";
+
+      pulseBannerHtml = `
+        <div class="briefing-pulse mp-state-${esc(light)}" data-open-tab="pulse" role="button" tabindex="0" title="IBD Market Pulse Details &amp; Chart öffnen">
+          <div class="bp-top">
+            <div class="bp-left">
+              <div class="bp-mini-light" aria-hidden="true">
+                <span class="bp-dot red ${light === "red" ? "is-on" : ""}"></span>
+                <span class="bp-dot yellow ${light === "yellow" ? "is-on" : ""}"></span>
+                <span class="bp-dot green ${light === "green" ? "is-on" : ""}"></span>
+              </div>
+              <div>
+                <div class="bp-title-row">
+                  <span class="bp-title">S&amp;P 500 IBD Market Pulse: ${esc(mp.trend_status)}</span>
+                  <span class="pill pill-slate mono">Quote: ${esc(mp.recommended_exposure)}</span>
+                </div>
+                <div class="bp-sub">${esc(mp.beginner_subtitle || mp.beginner_verdict)}</div>
+              </div>
+            </div>
+            <div class="bp-right">
+              <span class="ampel-metrics mono">${spCloseTxt} · Score <b>${mp.health_score}/100</b></span>
+              <span class="bp-cta">Details &amp; Chart →</span>
+            </div>
+          </div>
+          <div class="bp-meta-row">
+            <span class="pill ${distPillCls}">D-Days (25T): ${distCount} aktiv</span>
+            ${maPill("21-EMA", ma.ema_21)}
+            ${maPill("50-SMA", ma.sma_50)}
+            ${maPill("200-SMA", ma.sma_200)}
+            ${rallyPill}
+          </div>
+        </div>
+      `;
+    }
+
     el.innerHTML = `
+      ${pulseBannerHtml}
+
       <div class="ampel-banner ampel-${esc(tl.level)}">
         <div class="ampel-top">
-          <div class="ampel-title">${ampelIcon} ${esc(tl.title)}</div>
+          <div class="ampel-title">${ampelIcon} Makro &amp; Sentiment: ${esc(tl.title)}</div>
           <div class="ampel-metrics mono">${fgTxt} · ${vixTxt}</div>
         </div>
         <div class="ampel-text">${esc(tl.text)}</div>
@@ -1174,7 +1234,10 @@
 
     el.innerHTML = `
       <div class="ampel-banner ampel-${esc(tl.level)}" style="margin-bottom:12px;">
-        <div class="ampel-title">${ampelIcon} HEUTIGE MAKRO-AMPEL: ${esc(tl.title)}</div>
+        <div class="ampel-top">
+          <div class="ampel-title">${ampelIcon} MAKRO- &amp; SENTIMENT-AMPEL: ${esc(tl.title)}</div>
+          <button type="button" class="bp-cta" data-open-tab="pulse" style="cursor:pointer;">🚦 Zur S&amp;P 500 Trend-Ampel →</button>
+        </div>
         <div class="ampel-text">${esc(tl.text)}</div>
       </div>
 
@@ -1210,6 +1273,649 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Rendering: Tab 2 (S&P 500 IBD Market Pulse + Interactive HiDPI Canvas Chart)
+  // ---------------------------------------------------------------------------
+  function mpFmtNum(n, decimals = 2) {
+    if (n === null || n === undefined || Number.isNaN(Number(n))) return "–";
+    return Number(n).toLocaleString("de-DE", {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+  }
+
+  function mpFmtPct(n, decimals = 2) {
+    if (n === null || n === undefined || Number.isNaN(Number(n))) return "–";
+    const sign = Number(n) > 0 ? "+" : "";
+    return `${sign}${mpFmtNum(n, decimals)} %`;
+  }
+
+  function mpFmtDateDE(iso) {
+    if (!iso) return "–";
+    const [y, m, d] = String(iso).split("-");
+    return d && m && y ? `${d}.${m}.${y}` : iso;
+  }
+
+  function mpFmtDateShort(iso) {
+    if (!iso) return "";
+    const [y, m, d] = String(iso).split("-");
+    const months = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+    return `${Number(d)}. ${months[Number(m) - 1] || m} ${y.slice(2)}`;
+  }
+
+  function mpFmtVolume(vol) {
+    if (!vol) return "–";
+    if (vol >= 1e9) return `${mpFmtNum(vol / 1e9, 2)} Mrd.`;
+    if (vol >= 1e6) return `${mpFmtNum(vol / 1e6, 1)} Mio.`;
+    return Number(vol).toLocaleString("de-DE");
+  }
+
+  function mpStatusBadgeHtml(status) {
+    if (status === "Confirmed Uptrend") return `<span class="mp-badge pos">Confirmed Uptrend</span>`;
+    if (status === "Uptrend Under Pressure") return `<span class="mp-badge warn">Under Pressure</span>`;
+    return `<span class="mp-badge neg">Market in Correction</span>`;
+  }
+
+  function renderMarketPulse() {
+    const emptyEl = document.getElementById("mp-empty");
+    const contentEl = document.getElementById("mp-content");
+    if (!emptyEl || !contentEl) return;
+
+    const data = state.latest && state.latest.market_pulse;
+    if (!data || !data.market_pulse) {
+      emptyEl.hidden = false;
+      contentEl.hidden = true;
+      return;
+    }
+
+    emptyEl.hidden = true;
+    contentEl.hidden = false;
+
+    const pulse = data.market_pulse;
+    const latest = data.latest || {};
+    const ma = data.moving_averages || {};
+    const dist = data.distribution_days || { active_count: 0, items: [] };
+    const rf = data.rally_and_ftd || { current_rally: {}, recent_ftds: [] };
+
+    // 1. Hero Traffic Light
+    const hero = document.getElementById("mpHeroCard");
+    if (hero) {
+      hero.classList.remove("state-red", "state-yellow", "state-green");
+      hero.classList.add(`state-${pulse.traffic_light}`);
+    }
+
+    const setActive = (id, cond) => {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle("is-active", Boolean(cond));
+    };
+    setActive("mpLampRed", pulse.traffic_light === "red");
+    setActive("mpLampYellow", pulse.traffic_light === "yellow");
+    setActive("mpLampGreen", pulse.traffic_light === "green");
+
+    const tag = document.getElementById("mpStatusTag");
+    if (tag) {
+      tag.className = `mp-status-tag ${pulse.traffic_light}`;
+      tag.textContent =
+        pulse.traffic_light === "red"
+          ? "Ampel Rot · Nicht kaufen"
+          : pulse.traffic_light === "yellow"
+            ? "Ampel Gelb · Vorsicht"
+            : "Ampel Grün · Trend intakt";
+    }
+
+    const setText = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+
+    setText("mpIbdOfficialLabel", `IBD Status: ${pulse.trend_status}`);
+    setText("mpLastDate", data.meta && data.meta.last_trading_date ? `· Handelstag: ${mpFmtDateDE(data.meta.last_trading_date)}` : "");
+    setText("mpHeroVerdict", pulse.beginner_verdict);
+    setText("mpHeroAdvice", pulse.beginner_advice);
+    setText("mpRecommendedExposure", pulse.recommended_exposure);
+    setText("mpHealthScore", `${pulse.health_score} / 100`);
+
+    const bar = document.getElementById("mpHealthScoreBar");
+    if (bar) {
+      bar.className = `mp-meter-fill ${pulse.traffic_light}`;
+      bar.style.width = `${Math.max(4, pulse.health_score)}%`;
+    }
+
+    const strip = document.getElementById("mpChecklistStrip");
+    if (strip) {
+      strip.innerHTML = (pulse.checklist || [])
+        .map(
+          (item) => `
+          <div class="mp-check-item">
+            <div class="mp-check-head">
+              <span class="mp-dot ${esc(item.state)}"></span>
+              <span>${esc(item.title)}</span>
+            </div>
+            <div class="mp-check-val">${esc(item.value)}</div>
+            <div class="mp-check-desc">${esc(item.explanation)}</div>
+          </div>`
+        )
+        .join("");
+    }
+
+    // 2. KPI Cards
+    setText("mpKpiClose", `${mpFmtNum(latest.close, 2)} Pkt`);
+    const dayBadge = document.getElementById("mpKpiDayBadge");
+    if (dayBadge) {
+      dayBadge.textContent = mpFmtPct(latest.pct_change, 2);
+      dayBadge.className = `mp-badge mono ${latest.pct_change >= 0 ? "pos" : "neg"}`;
+    }
+    setText("mpKpiDrawdown", `${mpFmtPct(latest.drawdown_from_high_pct, 2)} vom 12M-Hoch`);
+    setText("mpKpiPerf12m", `12M: ${mpFmtPct(latest.perf_12m_pct, 2)}`);
+
+    const fillMa = (info, valId, diffId, badgeId) => {
+      setText(valId, info && info.value != null ? `${mpFmtNum(info.value, 2)} Pkt` : "–");
+      setText(diffId, info && info.diff_pct != null ? mpFmtPct(info.diff_pct, 2) : "–");
+      const badge = document.getElementById(badgeId);
+      if (!badge) return;
+      if (info && info.above === true) {
+        badge.textContent = "Kurs darüber";
+        badge.className = "mp-badge pos";
+      } else if (info && info.above === false) {
+        badge.textContent = "Kurs darunter";
+        badge.className = "mp-badge neg";
+      } else {
+        badge.textContent = "–";
+        badge.className = "mp-badge neutral";
+      }
+    };
+    fillMa(ma.ema_21, "mpValEma21", "mpDiffEma21", "mpBadgeEma21");
+    fillMa(ma.sma_50, "mpValSma50", "mpDiffSma50", "mpBadgeSma50");
+    fillMa(ma.sma_200, "mpValSma200", "mpDiffSma200", "mpBadgeSma200");
+
+    // 3. Distribution Days
+    const count = dist.active_count || 0;
+    const countEl = document.getElementById("mpDistCountBig");
+    if (countEl) {
+      countEl.textContent = `${count} aktiv`;
+      countEl.style.color = count >= 5 ? "var(--red)" : count >= 3 ? "var(--amber)" : "var(--green)";
+    }
+
+    const segContainer = document.getElementById("mpDistSegments");
+    if (segContainer) {
+      const totalSegs = 6;
+      const fillClass = count >= 5 ? "filled-red" : count >= 3 ? "filled-yellow" : "filled-green";
+      segContainer.innerHTML = Array.from({ length: totalSegs }, (_, idx) => {
+        const active = idx < Math.min(count, totalSegs);
+        return `<span class="mp-dist-seg ${active ? fillClass : ""}"></span>`;
+      }).join("");
+    }
+
+    const riskBadge = document.getElementById("mpDistRiskBadge");
+    if (riskBadge) {
+      if (count >= 5) {
+        riskBadge.textContent = "Hohes Risiko (5+)";
+        riskBadge.className = "mp-badge neg";
+      } else if (count >= 3) {
+        riskBadge.textContent = "Erhöhter Druck (3–4)";
+        riskBadge.className = "mp-badge warn";
+      } else {
+        riskBadge.textContent = "Unauffällig (0–2)";
+        riskBadge.className = "mp-badge pos";
+      }
+    }
+
+    const distTbody = document.getElementById("mpDistTableBody");
+    if (distTbody) {
+      if (!dist.items || !dist.items.length) {
+        distTbody.innerHTML = `<tr><td colspan="5" class="empty-state">Keine Distribution Days in den letzten 25 Handelstagen.</td></tr>`;
+      } else {
+        distTbody.innerHTML = dist.items
+          .map((item) => {
+            const statusBadge = item.active
+              ? `<span class="mp-badge neg">Aktiv · verfällt in ${item.sessions_until_expiry} T.</span>`
+              : item.expired_by_rally
+                ? `<span class="mp-badge neutral">Gelöscht (+5%-Rallye am ${mpFmtDateDE(item.expired_rally_date)})</span>`
+                : `<span class="mp-badge neutral">Vor FTD-Neustart</span>`;
+            return `
+              <tr class="${item.active ? "" : "row-muted"}">
+                <td class="mono">${mpFmtDateDE(item.date)}</td>
+                <td class="num mono">${mpFmtNum(item.close, 2)}</td>
+                <td class="num mono" style="color:${item.active ? "var(--red)" : "inherit"};font-weight:600;">${mpFmtPct(item.pct_change, 2)}</td>
+                <td class="num mono">${mpFmtVolume(item.volume)} (${mpFmtPct(item.vol_change_pct, 1)})</td>
+                <td>${statusBadge}</td>
+              </tr>`;
+          })
+          .join("");
+      }
+    }
+
+    // 4. Rally Attempts & Follow-Through Days
+    const cur = rf.current_rally || {};
+    const box = document.getElementById("mpRallyStatusBox");
+    const rTitle = document.getElementById("mpRallyBoxTitle");
+    const rText = document.getElementById("mpRallyBoxText");
+    const rFacts = document.getElementById("mpRallyBoxFacts");
+
+    if (box && rTitle && rText && rFacts) {
+      box.className = "mp-rally-box";
+      if (cur.in_correction && cur.attempt_active) {
+        box.classList.add("is-waiting");
+        rTitle.textContent = `Aktiver Rallye-Versuch: Tag ${cur.rally_day} ${cur.ftd_window_open ? "(FTD-Fenster offen)" : "(Vorlauf Tag 1–3)"}`;
+        rText.textContent = cur.ftd_window_open
+          ? "Der Markt befindet sich weiterhin in Korrektur, hält aber sein Rallye-Tief. Ab jetzt kann jeder Tag mit mind. +1,25 % (ideal >= +1,50 %) bei höherem Volumen als Follow-Through Day die Trendwende bestätigen."
+          : "Ein erster Erholungsversuch läuft. Vor Tag 4 ist nach IBD-Regeln noch kein gültiger Follow-Through Day möglich – weiter abwarten.";
+        rFacts.innerHTML = `
+          <span><strong>Start Tag 1:</strong> ${mpFmtDateDE(cur.rally_start_date)}</span>
+          <span><strong>Kritisches Rallye-Tief:</strong> <span class="mono">${mpFmtNum(cur.rally_low, 2)} Pkt</span></span>
+          <span><strong>FTD-Schwelle:</strong> ≥ +1,25 % &amp; höheres Volumen</span>
+        `;
+      } else if (cur.in_correction) {
+        box.classList.add("is-danger");
+        rTitle.textContent = "Markt in Korrektur — noch kein gültiger Rallye-Versuch";
+        rText.textContent = "Der S&P 500 bildet aktuell neue Tiefs ohne bestätigten Boden. Warte zunächst auf Rallye-Tag 1 (Schlusskurs im Plus oder Erholung in obere Tageshälfte).";
+        rFacts.innerHTML = "";
+      } else {
+        box.classList.add("is-healthy");
+        rTitle.textContent =
+          pulse.trend_status === "Confirmed Uptrend"
+            ? "Kein Rallye-Versuch nötig — Aufwärtstrend ist bestätigt"
+            : "Aufwärtstrend steht unter Druck — auf Distribution Days achten";
+        rText.textContent = cur.last_ftd
+          ? `Der letzte bestätigte Follow-Through Day fand am ${mpFmtDateDE(cur.last_ftd.date)} statt (${mpFmtPct(cur.last_ftd.pct_change, 2)} an Rallye-Tag ${cur.last_ftd.rally_day}).`
+          : "Aktuell befindet sich der Index außerhalb einer Korrekturphase.";
+        rFacts.innerHTML = "";
+      }
+    }
+
+    const ftdBody = document.getElementById("mpFtdTableBody");
+    if (ftdBody) {
+      if (!rf.recent_ftds || !rf.recent_ftds.length) {
+        ftdBody.innerHTML = `<tr><td colspan="5" class="empty-state">Kein Follow-Through Day in den letzten 12 Monaten erforderlich oder erkannt.</td></tr>`;
+      } else {
+        ftdBody.innerHTML = rf.recent_ftds
+          .map(
+            (ftd) => `
+            <tr>
+              <td class="mono">${mpFmtDateDE(ftd.date)}</td>
+              <td class="num mono">Tag ${ftd.rally_day}</td>
+              <td class="num mono" style="color:var(--green);font-weight:700;">${mpFmtPct(ftd.pct_change, 2)}</td>
+              <td class="num mono">${mpFmtPct(ftd.vol_change_pct, 1)}</td>
+              <td><span class="mp-badge pos">${esc(ftd.strength)}</span></td>
+            </tr>`
+          )
+          .join("");
+      }
+    }
+
+    const transEl = document.getElementById("mpTransitionsList");
+    if (transEl) {
+      const list = data.status_transitions || [];
+      if (!list.length) {
+        transEl.innerHTML = `<div class="empty-state">Keine Statuswechsel im betrachteten Zeitraum.</div>`;
+      } else {
+        transEl.innerHTML = list
+          .slice(0, 6)
+          .map(
+            (t) => `
+            <div class="mp-transition-item">
+              <span class="mono" style="color:var(--ink-muted);">${mpFmtDateDE(t.date)}</span>
+              <div class="mp-transition-flow">
+                ${mpStatusBadgeHtml(t.from)}
+                <span style="color:var(--ink-muted);">→</span>
+                ${mpStatusBadgeHtml(t.to)}
+              </div>
+              <span class="mono" style="color:var(--ink-secondary);font-size:12px;">${mpFmtNum(t.close, 2)} Pkt</span>
+            </div>`
+          )
+          .join("");
+      }
+    }
+
+    if (state.activeTab === "pulse") {
+      requestAnimationFrame(() => drawMpChart());
+    }
+  }
+
+  function getMpVisibleHistory() {
+    const data = state.latest && state.latest.market_pulse;
+    if (!data || !Array.isArray(data.history) || !data.history.length) return [];
+    const all = data.history;
+    return all.slice(Math.max(0, all.length - state.mpRangeDays));
+  }
+
+  function drawMpChart() {
+    const canvas = document.getElementById("mpMarketChart");
+    const data = state.latest && state.latest.market_pulse;
+    if (!canvas || !data) return;
+
+    const rows = getMpVisibleHistory();
+    if (rows.length < 2) return;
+
+    const rect = canvas.parentElement.getBoundingClientRect();
+    if (rect.width < 40) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.max(300, Math.floor(rect.width));
+    const height = Math.max(260, Math.floor(rect.height));
+
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, width, height);
+
+    const pad = { top: 20, right: 60, bottom: 28, left: 10 };
+    const plotW = width - pad.left - pad.right;
+    const totalPlotH = height - pad.top - pad.bottom;
+    const priceH = Math.floor(totalPlotH * 0.74);
+    const gapH = 14;
+    const volTop = pad.top + priceH + gapH;
+    const volH = totalPlotH - priceH - gapH;
+
+    let minP = Infinity;
+    let maxP = -Infinity;
+    let maxV = 0;
+
+    for (const r of rows) {
+      minP = Math.min(minP, r.low, r.close);
+      maxP = Math.max(maxP, r.high, r.close);
+      if (state.mpShow.ema21 && r.ema_21 != null) {
+        minP = Math.min(minP, r.ema_21);
+        maxP = Math.max(maxP, r.ema_21);
+      }
+      if (state.mpShow.sma50 && r.sma_50 != null) {
+        minP = Math.min(minP, r.sma_50);
+        maxP = Math.max(maxP, r.sma_50);
+      }
+      if (state.mpShow.sma200 && r.sma_200 != null) {
+        minP = Math.min(minP, r.sma_200);
+        maxP = Math.max(maxP, r.sma_200);
+      }
+      if (r.volume > maxV) maxV = r.volume;
+    }
+
+    const priceMargin = (maxP - minP) * 0.08 || 50;
+    minP -= priceMargin;
+    maxP += priceMargin;
+
+    const xOf = (idx) => pad.left + (idx / (rows.length - 1)) * plotW;
+    const yOf = (p) => pad.top + ((maxP - p) / (maxP - minP)) * priceH;
+    const stepX = plotW / Math.max(1, rows.length - 1);
+
+    state.mpChartGeometry = { rows, pad, plotW, priceH, volTop, volH, xOf, yOf, width, height };
+
+    // 1. Ampel-Phasen Hintergrundbänder
+    if (state.mpShow.regimes) {
+      for (let i = 0; i < rows.length; i++) {
+        const status = rows[i].trend_status;
+        if (status === "Market in Correction") ctx.fillStyle = "rgba(239, 68, 68, 0.09)";
+        else if (status === "Uptrend Under Pressure") ctx.fillStyle = "rgba(245, 158, 11, 0.095)";
+        else ctx.fillStyle = "rgba(34, 197, 94, 0.045)";
+
+        const xStart = i === 0 ? pad.left : xOf(i) - stepX / 2;
+        const xEnd = i === rows.length - 1 ? pad.left + plotW : xOf(i) + stepX / 2;
+        ctx.fillRect(xStart, pad.top, Math.max(1, xEnd - xStart + 0.5), priceH);
+      }
+    }
+
+    // 2. Horizontale Hilfslinien & rechte Preisachse
+    const gridSteps = 5;
+    ctx.font = '11px "JetBrains Mono", Menlo, monospace';
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+
+    for (let g = 0; g <= gridSteps; g++) {
+      const val = minP + ((maxP - minP) * g) / gridSteps;
+      const y = Math.round(yOf(val)) + 0.5;
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(pad.left + plotW, y);
+      ctx.stroke();
+
+      ctx.fillStyle = "#64748b";
+      ctx.fillText(Math.round(val).toLocaleString("de-DE"), pad.left + plotW + 7, y);
+    }
+
+    // Trennlinie zwischen Kurs und Volumen
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.beginPath();
+    ctx.moveTo(pad.left, volTop - 5);
+    ctx.lineTo(pad.left + plotW, volTop - 5);
+    ctx.stroke();
+
+    ctx.fillStyle = "#64748b";
+    ctx.font = '10px "Inter", sans-serif';
+    ctx.fillText("Vol.", pad.left + plotW + 7, volTop + 8);
+
+    // 3. Volumenbalken
+    const barW = Math.max(1.5, Math.min(8, stepX * 0.65));
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!maxV) continue;
+      const bh = Math.max(1, (r.volume / maxV) * volH);
+      const x = xOf(i) - barW / 2;
+      const y = volTop + volH - bh;
+
+      if (r.is_ftd) ctx.fillStyle = "#15803d";
+      else if (r.is_distribution_day) ctx.fillStyle = "#dc2626";
+      else if (r.pct_change >= 0) ctx.fillStyle = "rgba(34, 197, 94, 0.35)";
+      else ctx.fillStyle = "rgba(239, 68, 68, 0.32)";
+      ctx.fillRect(x, y, barW, bh);
+    }
+
+    // 4. Gleitende Durchschnitte
+    const drawLine = (key, color, lineWidth = 1.6, dash = []) => {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < rows.length; i++) {
+        const val = rows[i][key];
+        if (val == null) continue;
+        const x = xOf(i);
+        const y = yOf(val);
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    if (state.mpShow.sma200) drawLine("sma_200", "#b45309", 1.7, [5, 3]);
+    if (state.mpShow.sma50) drawLine("sma_50", "#2563eb", 1.8);
+    if (state.mpShow.ema21) drawLine("ema_21", "#0d9488", 1.5);
+
+    // 5. Haupt-Kurslinie (S&P 500 Close)
+    ctx.save();
+    ctx.strokeStyle = "#0f172a";
+    ctx.lineWidth = 2.1;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    rows.forEach((r, i) => {
+      const x = xOf(i);
+      const y = yOf(r.close);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.restore();
+
+    // 6. IBD-Signalmarker (Distribution Days, FTD, Rallye Tag 1)
+    if (state.mpShow.signals) {
+      const activeDates = new Set(
+        ((data.distribution_days && data.distribution_days.items) || [])
+          .filter((d) => d.active)
+          .map((d) => d.date)
+      );
+
+      rows.forEach((r, i) => {
+        const x = xOf(i);
+        const y = yOf(r.close);
+
+        if (r.is_distribution_day) {
+          const isActive = activeDates.has(r.date);
+          const my = Math.max(pad.top + 8, y - 11);
+          ctx.fillStyle = isActive ? "#dc2626" : "rgba(220, 38, 38, 0.42)";
+          ctx.beginPath();
+          ctx.moveTo(x, my + 5);
+          ctx.lineTo(x - 4.2, my - 3);
+          ctx.lineTo(x + 4.2, my - 3);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        if (r.is_rally_day1) {
+          const my = Math.min(pad.top + priceH - 6, y + 10);
+          ctx.fillStyle = "#2563eb";
+          ctx.beginPath();
+          ctx.arc(x, my, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (r.is_ftd) {
+          const my = Math.min(pad.top + priceH - 12, y + 14);
+          ctx.fillStyle = "#15803d";
+          ctx.beginPath();
+          ctx.moveTo(x, my - 6);
+          ctx.lineTo(x - 5.5, my + 4);
+          ctx.lineTo(x + 5.5, my + 4);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.font = 'bold 10px "Inter", sans-serif';
+          ctx.textAlign = "center";
+          ctx.fillStyle = "#15803d";
+          ctx.fillText("FTD", x, Math.min(pad.top + priceH - 2, my + 14));
+        }
+      });
+    }
+
+    // 7. X-Achsen-Datumsbeschriftung
+    ctx.fillStyle = "#64748b";
+    ctx.font = '11px "Inter", sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    const labelCount = Math.min(6, Math.max(3, Math.floor(plotW / 120)));
+    for (let k = 0; k < labelCount; k++) {
+      const idx = Math.round((k / (labelCount - 1)) * (rows.length - 1));
+      ctx.fillText(mpFmtDateShort(rows[idx].date), xOf(idx), height - pad.bottom + 8);
+    }
+
+    // 8. Hover Crosshair
+    if (state.mpHoverIndex !== null && rows[state.mpHoverIndex]) {
+      const idx = state.mpHoverIndex;
+      const r = rows[idx];
+      const hx = xOf(idx);
+      const hy = yOf(r.close);
+
+      ctx.save();
+      ctx.strokeStyle = "rgba(15, 23, 42, 0.35)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(hx, pad.top);
+      ctx.lineTo(hx, volTop + volH);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(pad.left, hy);
+      ctx.lineTo(pad.left + plotW, hy);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = "#0f172a";
+      ctx.beginPath();
+      ctx.arc(hx, hy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  function updateMpTooltip(clientX, clientY) {
+    const canvas = document.getElementById("mpMarketChart");
+    const tooltip = document.getElementById("mpChartTooltip");
+    if (!state.mpChartGeometry || !canvas || !tooltip) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const relX = clientX - rect.left;
+    const { rows, pad, plotW } = state.mpChartGeometry;
+
+    if (relX < pad.left || relX > pad.left + plotW) {
+      hideMpTooltip();
+      return;
+    }
+
+    const ratio = (relX - pad.left) / plotW;
+    const idx = Math.max(0, Math.min(rows.length - 1, Math.round(ratio * (rows.length - 1))));
+
+    if (state.mpHoverIndex !== idx) {
+      state.mpHoverIndex = idx;
+      drawMpChart();
+    }
+
+    const r = rows[idx];
+    const signals = [];
+    if (r.is_distribution_day) signals.push("▼ Distribution Day (Abverkauf)");
+    if (r.is_ftd) signals.push(`▲ Follow-Through Day (${esc(r.ftd_strength)})`);
+    if (r.is_rally_day1) signals.push("● Rallye-Versuch Tag 1");
+    else if (r.rally_day > 1) signals.push(`Rallye-Versuch Tag ${r.rally_day}`);
+
+    const pctColor = r.pct_change >= 0 ? "#4ade80" : "#f87171";
+
+    tooltip.innerHTML = `
+      <div class="mp-tt-date">
+        <span>${mpFmtDateDE(r.date)}</span>
+        <span style="color:${pctColor}">${mpFmtPct(r.pct_change, 2)}</span>
+      </div>
+      <div class="mp-tt-row"><span>Schlusskurs</span><strong class="mono">${mpFmtNum(r.close, 2)}</strong></div>
+      <div class="mp-tt-row"><span>Hoch / Tief</span><strong class="mono">${mpFmtNum(r.high, 0)} / ${mpFmtNum(r.low, 0)}</strong></div>
+      <div class="mp-tt-row"><span>Volumen</span><strong class="mono">${mpFmtVolume(r.volume)} (${mpFmtPct(r.vol_change_pct, 1)})</strong></div>
+      <div class="mp-tt-row"><span>21-EMA / 50-SMA</span><strong class="mono">${mpFmtNum(r.ema_21, 0)} / ${mpFmtNum(r.sma_50, 0)}</strong></div>
+      <div class="mp-tt-row"><span>200-SMA</span><strong class="mono">${mpFmtNum(r.sma_200, 0)}</strong></div>
+      <div class="mp-tt-row"><span>Status (D-Days)</span><strong>${esc(r.trend_status)} (${r.active_dist_count_25d})</strong></div>
+      ${signals.length ? `<div class="mp-tt-signal">${signals.join("<br>")}</div>` : ""}
+    `;
+
+    const touchBar = document.getElementById("mpTouchReadout");
+    if (touchBar) {
+      const sigText = signals.length ? ` · <strong>${signals[0]}</strong>` : "";
+      touchBar.innerHTML = `<strong>${mpFmtDateDE(r.date)}</strong>: <span class="mono">${mpFmtNum(r.close, 2)} Pkt (${mpFmtPct(r.pct_change, 2)})</span> · D-Days: <strong>${r.active_dist_count_25d}</strong> · ${esc(r.trend_status)}${sigText}`;
+    }
+
+    tooltip.classList.add("is-visible");
+
+    const ttRect = tooltip.getBoundingClientRect();
+    let left = relX + 16;
+    if (left + ttRect.width > rect.width - 10) {
+      left = relX - ttRect.width - 16;
+    }
+    const top = Math.max(10, Math.min(rect.height - ttRect.height - 10, clientY - rect.top - 24));
+    tooltip.style.left = `${Math.max(8, left)}px`;
+    tooltip.style.top = `${top}px`;
+  }
+
+  function hideMpTooltip() {
+    const tooltip = document.getElementById("mpChartTooltip");
+    if (tooltip) tooltip.classList.remove("is-visible");
+    const touchBar = document.getElementById("mpTouchReadout");
+    if (touchBar) {
+      touchBar.textContent = "Tipp oder ziehe über den Chart, um einzelne Handelstage zu prüfen.";
+    }
+    if (state.mpHoverIndex !== null) {
+      state.mpHoverIndex = null;
+      drawMpChart();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Navigation & Events
   // ---------------------------------------------------------------------------
   function switchTab(tabName) {
@@ -1217,6 +1923,7 @@
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabName}`));
     document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
     if (tabName === "chart") renderChartTab();
+    if (tabName === "pulse") requestAnimationFrame(() => drawMpChart());
     window.scrollTo({ top: 0, behavior: "instant" });
   }
 
@@ -1224,6 +1931,7 @@
     renderHeader();
     renderBriefing();
     renderSetups();
+    renderMarketPulse();
     populateChartSelect();
     renderSectors();
     renderMacro();
@@ -1235,8 +1943,70 @@
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
 
+    document.addEventListener("click", (e) => {
+      const openTabEl = e.target.closest("[data-open-tab]");
+      if (openTabEl) {
+        switchTab(openTabEl.dataset.openTab);
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        const openTabEl = e.target.closest && e.target.closest("[data-open-tab]");
+        if (openTabEl && openTabEl.tagName !== "BUTTON") {
+          e.preventDefault();
+          switchTab(openTabEl.dataset.openTab);
+        }
+      }
+    });
+
     const reloadBtn = document.getElementById("btn-reload-data");
     if (reloadBtn) reloadBtn.addEventListener("click", () => loadData(true));
+
+    // Market Pulse Chart Controls
+    document.querySelectorAll("[data-mp-range]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-mp-range]").forEach((b) => b.classList.remove("is-active"));
+        btn.classList.add("is-active");
+        state.mpRangeDays = Number(btn.dataset.mpRange);
+        state.mpHoverIndex = null;
+        drawMpChart();
+      });
+    });
+
+    document.querySelectorAll("[data-mp-toggle]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const key = chip.dataset.mpToggle;
+        state.mpShow[key] = !state.mpShow[key];
+        chip.classList.toggle("is-active", state.mpShow[key]);
+        drawMpChart();
+      });
+    });
+
+    const mpCanvas = document.getElementById("mpMarketChart");
+    if (mpCanvas) {
+      mpCanvas.addEventListener("mousemove", (e) => updateMpTooltip(e.clientX, e.clientY));
+      mpCanvas.addEventListener("mouseleave", hideMpTooltip);
+      mpCanvas.addEventListener(
+        "touchstart",
+        (e) => {
+          if (e.touches.length) updateMpTooltip(e.touches[0].clientX, e.touches[0].clientY);
+        },
+        { passive: true }
+      );
+      mpCanvas.addEventListener(
+        "touchmove",
+        (e) => {
+          if (e.touches.length) updateMpTooltip(e.touches[0].clientX, e.touches[0].clientY);
+        },
+        { passive: true }
+      );
+      mpCanvas.addEventListener("touchend", hideMpTooltip);
+    }
+
+    window.addEventListener("resize", () => {
+      if (state.activeTab === "pulse") drawMpChart();
+    });
 
     const searchInput = document.getElementById("setup-search");
     if (searchInput) {

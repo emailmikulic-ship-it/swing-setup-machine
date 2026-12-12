@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Swing Setup-Maschine · Persönliches Trading-Cockpit</title>
-  <meta name="description" content="Automatische Swing-Trading Setup-Maschine mit Setup-Score, Trade-Rahmen, interaktiven Auto-Fibonacci-Charts, Sektor-Heatmap und US-Makro-Fahrplan." />
+  <meta name="description" content="Automatische Swing-Trading Setup-Maschine mit S&amp;P 500 IBD Market Pulse, Setup-Score, Trade-Rahmen, interaktiven Auto-Fibonacci-Charts, Sektor-Heatmap und US-Makro-Fahrplan." />
   <meta name="theme-color" content="#0f172a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -32,6 +32,7 @@
 
       <nav class="desktop-nav" aria-label="Hauptnavigation">
         <button type="button" class="nav-btn active" data-tab="setups">🔥 Setups</button>
+        <button type="button" class="nav-btn" data-tab="pulse">🚦 Pulse</button>
         <button type="button" class="nav-btn" data-tab="chart">📈 Chart</button>
         <button type="button" class="nav-btn" data-tab="sectors">🧭 Sektoren</button>
         <button type="button" class="nav-btn" data-tab="macro">🌍 Makro</button>
@@ -53,7 +54,7 @@
         <div class="guide-body">
           <b>Dein 2-Minuten-Ablauf für Swing-Trades:</b>
           <ul>
-            <li><b>1. Lagebild oben prüfen:</b> Makro-Ampel, nächste Gefahren-Termine (NFP/Fed/CPI) und Sektor-Puls (<i>Risk-On vs. Defensiv</i>) zeigen dir, ob heute Angriff oder Geduld angesagt ist.</li>
+            <li><b>1. Lagebild oben prüfen:</b> Der <b>S&amp;P 500 IBD Market Pulse</b> zeigt dir über Preis &amp; Volumen (Distribution Days, 21/50/200 MA, FTD) deine <b>Investitionsquote</b>. Darunter ergänzen <b>Makro- &amp; Sentiment-Ampel</b> (VIX, Fear &amp; Greed, NFP/Fed/CPI) sowie der <b>Sektor-Puls</b> (<i>Risk-On vs. Defensiv</i>) das Gesamtbild.</li>
             <li><b>2. Top-Setups filtern:</b> Der <b>Score (0–100)</b> kombiniert Mehrfach-Signale, Trend, Fokuszone/Fibo, Qualität (ROE) und CRV. Mit <b>★</b> pinnst du deine 3–5 Favoriten auf deine Merkliste.</li>
             <li><b>3. Trade-Rahmen &amp; Chart prüfen:</b> Jede Karte zeigt Orientierungsmarken für <b>Stop, Ziel &amp; CRV</b> plus <b>⚠️ Earnings-Warnungen</b>. <b>1 Tipp auf die Karte</b> öffnet sofort den interaktiven Chart mit Auto-Fibonacci, SMA 200, EMA 50 und offenen Gaps.</li>
           </ul>
@@ -89,7 +90,289 @@
       <div id="setup-grid" class="setup-grid"></div>
     </section>
 
-    <!-- TAB 2: INTERAKTIVER CHART -->
+    <!-- TAB 2: S&P 500 MARKET PULSE (IBD METHODIK) -->
+    <section id="tab-pulse" class="tab-panel">
+      <div id="mp-empty" class="surface empty-state" hidden>
+        ℹ️ S&amp;P 500 Market Pulse Daten stehen ab dem nächsten Scan zur Verfügung.
+      </div>
+
+      <div id="mp-content" class="mp-stack">
+        <!-- 1. HERO: ANFÄNGER-AMPEL & AKTIENSTROM -->
+        <section id="mpHeroCard" class="mp-hero-card" aria-label="Aktuelle IBD Markt-Ampel">
+          <div class="mp-hero-top">
+            <div class="mp-traffic-light" role="img" aria-label="Markt-Ampel">
+              <span id="mpLampRed" class="mp-lamp mp-lamp-red"></span>
+              <span id="mpLampYellow" class="mp-lamp mp-lamp-yellow"></span>
+              <span id="mpLampGreen" class="mp-lamp mp-lamp-green"></span>
+            </div>
+
+            <div>
+              <div class="mp-hero-kicker">
+                <span id="mpStatusTag" class="mp-status-tag">Lade…</span>
+                <span id="mpIbdOfficialLabel" class="mp-ibd-label">IBD Market Pulse · ^GSPC</span>
+                <span id="mpLastDate" class="mp-ibd-label mono"></span>
+              </div>
+              <h2 id="mpHeroVerdict" class="mp-hero-verdict">Marktstatus wird geladen…</h2>
+              <p id="mpHeroAdvice" class="mp-hero-advice">Daten werden eingelesen.</p>
+            </div>
+
+            <div class="mp-hero-metrics">
+              <div class="mp-exposure-box">
+                <span class="mp-eyebrow">Empfohlene Investitionsquote</span>
+                <span id="mpRecommendedExposure" class="mp-exposure-value">–</span>
+              </div>
+              <div>
+                <div class="mp-score-row">
+                  <span class="mp-eyebrow">Aktienstrom-Score</span>
+                  <span id="mpHealthScore" class="mp-score-num mono">– / 100</span>
+                </div>
+                <div class="mp-meter-track">
+                  <div id="mpHealthScoreBar" class="mp-meter-fill" style="width: 0%"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="mpChecklistStrip" class="mp-checklist-strip"></div>
+        </section>
+
+        <!-- 2. KENNZAHLEN & GLEITENDE DURCHSCHNITTE -->
+        <section class="mp-kpi-grid" aria-label="S&P 500 Kurs und Gleitende Durchschnitte">
+          <article class="mp-card">
+            <div class="mp-kpi-header">
+              <span class="mp-kpi-label">S&amp;P 500 Schlusskurs (^GSPC)</span>
+              <span id="mpKpiDayBadge" class="mp-badge neutral mono">–</span>
+            </div>
+            <div id="mpKpiClose" class="mp-kpi-value mono">–</div>
+            <div class="mp-kpi-sub">
+              <span id="mpKpiDrawdown">– vom 12M-Hoch</span>
+              <span id="mpKpiPerf12m" class="mono">12M: –</span>
+            </div>
+          </article>
+
+          <article class="mp-card">
+            <div class="mp-kpi-header">
+              <span class="mp-kpi-label">
+                <span class="mp-ma-swatch" style="background: #0d9488"></span>
+                21-EMA (Kurzfristig)
+              </span>
+              <span id="mpBadgeEma21" class="mp-badge neutral">–</span>
+            </div>
+            <div id="mpValEma21" class="mp-kpi-value mono">–</div>
+            <div class="mp-kpi-sub">
+              <span>Abstand zum Kurs</span>
+              <span id="mpDiffEma21" class="mono">–</span>
+            </div>
+          </article>
+
+          <article class="mp-card">
+            <div class="mp-kpi-header">
+              <span class="mp-kpi-label">
+                <span class="mp-ma-swatch" style="background: #2563eb"></span>
+                50-SMA (Mittelfristig)
+              </span>
+              <span id="mpBadgeSma50" class="mp-badge neutral">–</span>
+            </div>
+            <div id="mpValSma50" class="mp-kpi-value mono">–</div>
+            <div class="mp-kpi-sub">
+              <span>Wichtige Profi-Linie</span>
+              <span id="mpDiffSma50" class="mono">–</span>
+            </div>
+          </article>
+
+          <article class="mp-card">
+            <div class="mp-kpi-header">
+              <span class="mp-kpi-label">
+                <span class="mp-ma-swatch" style="background: #b45309"></span>
+                200-SMA (Langfristig)
+              </span>
+              <span id="mpBadgeSma200" class="mp-badge neutral">–</span>
+            </div>
+            <div id="mpValSma200" class="mp-kpi-value mono">–</div>
+            <div class="mp-kpi-sub">
+              <span>Bullen-/Bären-Grenze</span>
+              <span id="mpDiffSma200" class="mono">–</span>
+            </div>
+          </article>
+        </section>
+
+        <!-- 3. INTERAKTIVER KURS- & VOLUMENCHART -->
+        <section class="mp-card mp-chart-card" aria-label="S&P 500 12-Monats-Chart">
+          <div class="mp-section-header">
+            <div>
+              <h2 class="mp-section-title">S&amp;P 500 Kursverlauf, Trendlinien &amp; IBD-Signale</h2>
+              <p class="mp-section-sub">
+                Rote Hintergrundphasen zeigen sofort, wann der Aktienstrom negativ war („Finger weg“). Mit Maus oder Finger über den Chart fahren für Tagesdetails.
+              </p>
+            </div>
+
+            <div class="mp-chart-controls">
+              <div class="mp-segmented" role="group" aria-label="Zeitraum">
+                <button type="button" data-mp-range="63">3M</button>
+                <button type="button" data-mp-range="126">6M</button>
+                <button type="button" data-mp-range="252" class="is-active">12M</button>
+              </div>
+
+              <div class="mp-toggle-group">
+                <button type="button" class="mp-toggle-chip is-active" data-mp-toggle="ema21">
+                  <span class="mp-ma-swatch" style="background: #0d9488"></span>21-EMA
+                </button>
+                <button type="button" class="mp-toggle-chip is-active" data-mp-toggle="sma50">
+                  <span class="mp-ma-swatch" style="background: #2563eb"></span>50-SMA
+                </button>
+                <button type="button" class="mp-toggle-chip is-active" data-mp-toggle="sma200">
+                  <span class="mp-ma-swatch" style="background: #b45309"></span>200-SMA
+                </button>
+                <button type="button" class="mp-toggle-chip is-active" data-mp-toggle="regimes">
+                  Ampel-Phasen
+                </button>
+                <button type="button" class="mp-toggle-chip is-active" data-mp-toggle="signals">
+                  D-Days &amp; FTD
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="mpTouchReadout" class="mp-touch-readout" aria-live="polite">
+            Tipp oder ziehe über den Chart, um einzelne Handelstage zu prüfen.
+          </div>
+
+          <div class="mp-chart-stage">
+            <canvas id="mpMarketChart"></canvas>
+            <div id="mpChartTooltip" class="mp-chart-tooltip"></div>
+          </div>
+
+          <div class="mp-chart-legend">
+            <div class="mp-legend-items">
+              <span class="mp-legend-item"><span class="mp-legend-box" style="background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.35)"></span>Korrektur (Finger weg)</span>
+              <span class="mp-legend-item"><span class="mp-legend-box" style="background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.35)"></span>Unter Druck (Vorsicht)</span>
+              <span class="mp-legend-item"><span class="mp-legend-box" style="background: rgba(34, 197, 94, 0.1); border: 1px solid rgba(34, 197, 94, 0.3)"></span>Bestätigter Aufwärtstrend</span>
+            </div>
+            <div class="mp-legend-items">
+              <span class="mp-legend-item"><strong style="color: var(--red)">▼ D</strong> Distribution Day</span>
+              <span class="mp-legend-item"><strong style="color: var(--green)">▲ FTD</strong> Follow-Through Day</span>
+              <span class="mp-legend-item"><strong style="color: #2563eb">● R1</strong> Rallye-Tag 1</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. DISTRIBUTION DAYS & RALLYE / FTD ANALYSE -->
+        <section class="mp-two-col">
+          <article class="mp-card">
+            <div class="mp-section-header">
+              <div>
+                <h2 class="mp-section-title">Distribution Days (letzte 25 Handelstage)</h2>
+                <p class="mp-section-sub">
+                  Tage mit mindestens −0,20 % Verlust bei höherem Volumen als am Vortag = institutioneller Abverkauf.
+                </p>
+              </div>
+            </div>
+
+            <div class="mp-dist-summary-bar">
+              <div>
+                <div class="mp-eyebrow">Aktive Distribution Days</div>
+                <div id="mpDistCountBig" class="mp-dist-count-big mono">–</div>
+              </div>
+              <div id="mpDistSegments" class="mp-dist-segments" aria-hidden="true"></div>
+              <span id="mpDistRiskBadge" class="mp-badge neutral">–</span>
+            </div>
+
+            <div class="table-scroll">
+              <table class="data-table mp-table">
+                <thead>
+                  <tr>
+                    <th>Datum</th>
+                    <th class="num">Schlusskurs</th>
+                    <th class="num">Tages-%</th>
+                    <th class="num">Volumen vs. Vortag</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="mpDistTableBody"></tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="mp-card">
+            <div class="mp-section-header">
+              <div>
+                <h2 class="mp-section-title">Rallye-Versuche &amp; Follow-Through Days (FTD)</h2>
+                <p class="mp-section-sub">
+                  Ein FTD ab Tag 4 einer Rallye (mind. +1,25 % bis +1,50 % bei steigendem Volumen) bestätigt eine neue Trendwende nach oben.
+                </p>
+              </div>
+            </div>
+
+            <div id="mpRallyStatusBox" class="mp-rally-box">
+              <h3 id="mpRallyBoxTitle" class="mp-rally-box-title">Lade Rallye-Status…</h3>
+              <p id="mpRallyBoxText" class="mp-rally-box-text"></p>
+              <div id="mpRallyBoxFacts" class="mp-rally-facts"></div>
+            </div>
+
+            <h3 class="mp-sub-heading">Erkannte Follow-Through Days (12 Monate)</h3>
+            <div class="table-scroll">
+              <table class="data-table mp-table">
+                <thead>
+                  <tr>
+                    <th>FTD-Datum</th>
+                    <th class="num">Rallye-Tag</th>
+                    <th class="num">Plus %</th>
+                    <th class="num">Volumen</th>
+                    <th>Stärke</th>
+                  </tr>
+                </thead>
+                <tbody id="mpFtdTableBody"></tbody>
+              </table>
+            </div>
+
+            <h3 class="mp-sub-heading">Letzte Trend-Wechsel (Market Pulse)</h3>
+            <div id="mpTransitionsList" class="mp-transition-list"></div>
+          </article>
+        </section>
+
+        <!-- 5. EINKLAPPBARER ANFÄNGER-LEITFADEN -->
+        <details class="guide-box">
+          <summary>📖 IBD Market Pulse Leitfaden: Wann lasse ich die Finger vom Markt?</summary>
+          <div class="guide-body">
+            <div class="mp-guide-grid">
+              <div class="mp-guide-block">
+                <h3>1. Wann steht die Ampel auf ROT?</h3>
+                <p>
+                  Wenn große Fonds und Banken verkaufen, entstehen in kurzer Zeit viele <strong>Distribution Days</strong> und der S&amp;P 500 fällt unter seinen <strong>50-Tage-Durchschnitt (50-SMA)</strong>.
+                </p>
+                <ul>
+                  <li><strong>0–2 D-Days:</strong> Normaler, gesunder Markt.</li>
+                  <li><strong>3–4 D-Days:</strong> Gelbe Ampel – Vorsicht, keine Neukäufe erzwingen.</li>
+                  <li><strong>5+ D-Days / Korrektur:</strong> Rote Ampel – Finger weg, Cash schützen!</li>
+                </ul>
+              </div>
+
+              <div class="mp-guide-block">
+                <h3>2. Warum zählen 21-EMA, 50-SMA &amp; 200-SMA?</h3>
+                <p>Gleitende Durchschnitte zeigen die Richtung der Masse:</p>
+                <ul>
+                  <li><strong>21-EMA:</strong> Kurzfristiges Momentum (schnelle Trendlinie).</li>
+                  <li><strong>50-SMA:</strong> Wichtigste Stütze für institutionelle Anleger.</li>
+                  <li><strong>200-SMA:</strong> Langfristige Grenze zwischen Bullen- und Bärenmarkt.</li>
+                </ul>
+              </div>
+
+              <div class="mp-guide-block">
+                <h3>3. Wann darf ich nach einer Korrektur wieder kaufen?</h3>
+                <p>Rate niemals den tiefsten Punkt! Warte auf einen <strong>Follow-Through Day (FTD)</strong>:</p>
+                <ul>
+                  <li>Zuerst startet nach einem Tief ein <strong>Rallye-Versuch (Tag 1)</strong>.</li>
+                  <li>Hält das Tief, zählt der Markt die Tage hoch.</li>
+                  <li>Ab <strong>Tag 4</strong> braucht es mind. <strong>+1,25 % bis +1,50 % bei höherem Volumen</strong> als am Vortag – erst dann schaltet die Ampel zurück auf Grün.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- TAB 3: INTERAKTIVER CHART -->
     <section id="tab-chart" class="tab-panel">
       <details class="guide-box">
         <summary>📖 Chart-Anleitung: Freie Suche, Formationen, Linien &amp; TradingView</summary>
@@ -141,7 +424,7 @@
       </div>
     </section>
 
-    <!-- TAB 3: SEKTOREN HEATMAP -->
+    <!-- TAB 4: SEKTOREN HEATMAP -->
     <section id="tab-sectors" class="tab-panel">
       <details class="guide-box">
         <summary>📖 Sektoren-Anleitung: Sektor-Rotation &amp; Dollar/Gold verstehen</summary>
@@ -165,12 +448,13 @@
       <div id="sectors-container"></div>
     </section>
 
-    <!-- TAB 4: MAKRO & TAKTIK -->
+    <!-- TAB 5: MAKRO & TAKTIK -->
     <section id="tab-macro" class="tab-panel">
       <details class="guide-box">
-        <summary>📖 Makro-Anleitung: Ampel, Fear &amp; Greed, VIX &amp; Zukauf-Fahrplan</summary>
+        <summary>📖 Makro-Anleitung: Sentiment-Ampel, Fear &amp; Greed, VIX &amp; Zukauf-Fahrplan</summary>
         <div class="guide-body">
           <ul>
+            <li><b>Rollenverteilung:</b> Dieser Tab zeigt <b>Stimmung &amp; Termin-Risiken</b> (VIX, Fear &amp; Greed, NFP/Fed/CPI). Die reine Preis-/Volumen-Trendampel des S&amp;P 500 findest du im Tab <b>🚦 Pulse</b>.</li>
             <li><b>CNN Fear &amp; Greed (0–100):</b> Unter <code>35</code> = Angst (beste Phasen für gestaffelte Zukäufe) · Über <code>70</code> = Gier (nicht blind hinterherlaufen).</li>
             <li><b>VIX (Angstbarometer):</b> <code>&lt; 15</code> sehr ruhig · <code>15–22</code> normal · <code>&gt; 24</code> Stress/Panik (historisch starke Kaufzonen).</li>
             <li><b>Synoptischer Fahrplan:</b> Zeigt die nächsten 14 Tage mit der typischen Kurs-Genese rund um <b>NFP, Fed-Zinsentscheid &amp; US-CPI</b>.</li>
@@ -191,6 +475,9 @@
   <nav class="bottom-nav" aria-label="Mobile Navigation">
     <button type="button" class="nav-btn active" data-tab="setups">
       <span class="nav-ico">🔥</span><span>Setups</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="pulse">
+      <span class="nav-ico">🚦</span><span>Pulse</span>
     </button>
     <button type="button" class="nav-btn" data-tab="chart">
       <span class="nav-ico">📈</span><span>Chart</span>
